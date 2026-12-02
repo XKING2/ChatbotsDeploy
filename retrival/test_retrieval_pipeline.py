@@ -6,7 +6,7 @@ from retrival.semantic_search import semantic_search
 from userquery.query_embedding import create_query_embedding
 from userquery.query_normalizer import normalize_query
 
-DEFAULT_QUESTION = "berapa biaya perpanjangan visa on arrival"
+DEFAULT_QUESTION = "Layanan Apa saja yang Memerlukan KTP"
 
 
 def print_separator(title):

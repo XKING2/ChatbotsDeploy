@@ -8,7 +8,6 @@ from LLM.generator import generate_answer
 from LLM.rate_limiter import RateLimiter
 
 
-
 OUT_OF_DOMAIN_MESSAGE = (
     "Maaf, saya hanya dapat membantu pertanyaan yang informasinya tersedia dalam "
     "basis pengetahuan layanan keimigrasian.\n\n"
@@ -20,15 +19,28 @@ OUT_OF_DOMAIN_MESSAGE = (
     "抱歉，我只能回答出入境服务知识库中所包含的问题。"
 )
 
-SEARCH_ERROR_MESSAGE = (
-    "Maaf, terjadi gangguan pada sistem pencarian. Silakan coba lagi beberapa saat lagi.\n\n"
-    "Sorry, the search system ran into a problem. Please try again in a moment.\n\n"
-    "申し訳ありません、検索システムにエラーが発生しました。しばらく経ってからもう一度お試しください。\n\n"
-    "Извините, в поисковой системе произошел сбой. Пожалуйста, попробуйте еще раз чуть позже.\n\n"
-    "抱歉，搜索系统出现故障。请稍后再试。"
+NOT_FOUND_MESSAGE = (
+    "Maaf, saya belum menemukan informasi yang sesuai dalam dokumen "
+    "knowledge base yang tersedia. Silakan perjelas pertanyaan atau hubungi "
+    "petugas layanan imigrasi untuk konfirmasi.\n\n"
+    "Sorry, I could not find matching information in the available knowledge "
+    "base. Please clarify your question or contact an immigration officer.\n\n"
+    "申し訳ありません。利用可能な知識ベースに該当する情報が見つかりませんでした。質問を具体的にするか、入国管理局の担当者にご確認ください。\n\n"
+    "Извините, в доступной базе знаний не удалось найти подходящую информацию. "
+    "Уточните вопрос или обратитесь к сотруднику иммиграционной службы.\n\n"
+    "抱歉，在现有知识库中未找到匹配的信息。请进一步明确问题，或联系移民服务人员确认。"
 )
 
-
+SEARCH_ERROR_MESSAGE = (
+    "Maaf, terjadi gangguan pada sistem pencarian atau pemrosesan informasi. "
+    "Silakan coba lagi beberapa saat lagi.\n\n"
+    "Sorry, the search or information-processing system ran into a problem. "
+    "Please try again in a moment.\n\n"
+    "申し訳ありません、検索または情報処理システムにエラーが発生しました。しばらく経ってからもう一度お試しください。\n\n"
+    "Извините, в системе поиска или обработки информации произошел сбой. "
+    "Пожалуйста, попробуйте еще раз чуть позже.\n\n"
+    "抱歉，搜索或信息处理系统出现故障。请稍后再试。"
+)
 
 EMPTY_QUESTION_MESSAGE = (
     "Silakan masukkan pertanyaan terlebih dahulu.\n\n"
@@ -42,13 +54,14 @@ SHOW_SEMANTIC_SCORE_IN_ANSWER = False
 
 
 def _semantic_scores(analysis):
-    """Skor cosine terbaik heading terpilih dan skor cosine subheading."""
+    """Ambil skor cosine heading dan subheading untuk jalur specific lama."""
     heading_id = analysis.get("heading_id")
     heading_score = next(
         (
             item.get("best_cosine")
             for item in (analysis.get("heading_result") or {}).get("results", [])
-            if heading_id and item.get("heading_id") == heading_id
+            if heading_id is not None
+            and str(item.get("heading_id")) == str(heading_id)
         ),
         None,
     )
@@ -63,12 +76,16 @@ def _fmt_score(value):
 
 
 def _context_has_content(context):
-    """format_context mengembalikan JSON; cek isi `found` dan `contexts`."""
+    """format_context menghasilkan JSON object dengan found dan contexts."""
     try:
         payload = json.loads(context)
     except (TypeError, ValueError):
         return bool((context or "").strip())
-    return bool(payload.get("found")) and bool(payload.get("contexts"))
+
+    if not isinstance(payload, dict):
+        return False
+    contexts = payload.get("contexts")
+    return bool(payload.get("found")) and isinstance(contexts, list) and bool(contexts)
 
 
 class ImmigrationChatbot:
@@ -84,64 +101,94 @@ class ImmigrationChatbot:
         previous_answer=None,
         evaluation=False,
         previous_heading_id=None,
-        previous_entity=None,  # nama lama, dipertahankan agar pemanggil lama tidak error
+        previous_entity=None,  # alias lama, dipertahankan untuk kompatibilitas
     ):
         previous_heading = previous_heading or previous_entity
+
         if not isinstance(question, str) or not question.strip():
             return {
                 "question": question,
                 "answer": EMPTY_QUESTION_MESSAGE,
                 "found": False,
                 "status": "empty_question",
+                "query_scope": None,
             }
 
-        
         effective_question = question
-
         t_start = time.perf_counter()
+
+        # PENTING: teruskan pertanyaan dan jawaban sebelumnya.
+        # RetrievalPipeline memerlukannya untuk follow-up seperti:
+        # "layanan lain yang memiliki biaya yang sama".
         retrieval_result = self.retrieval_pipeline.retrieve(
             effective_question,
             previous_heading=previous_heading,
             previous_heading_id=previous_heading_id,
+            previous_question=previous_question,
+            previous_context=previous_answer,
         )
-        analysis = retrieval_result.get("context") or {}
 
-        print("=" * 55)
+        analysis = retrieval_result.get("context") or {}
+        query_scope = retrieval_result.get("query_scope") or analysis.get(
+            "query_scope", "unknown"
+        )
+        coverage = retrieval_result.get("coverage") or analysis.get("coverage")
+        selected_headings = (
+            analysis.get("selected_headings")
+            or retrieval_result.get("selected_headings")
+            or []
+        )
+
+        print("=" * 60)
         print("USER QUESTION")
-        print("=" * 55)
+        print("=" * 60)
         print("Pertanyaan       :", question)
         print("Effective query  :", effective_question)
+        print("Query scope      :", query_scope)
         print("Retrieval status :", retrieval_result.get("status"))
         print("Found            :", retrieval_result.get("found"))
         print("Heading          :", analysis.get("heading") or "-")
+        print("Selected headings:", selected_headings or "-")
         print("Subheading       :", analysis.get("subheading") or "-")
+
         semantic_score = _semantic_scores(analysis)
-        print("Score semantic   : heading =", _fmt_score(semantic_score["heading"]),
-              "| subheading =", _fmt_score(semantic_score["subheading"]))
+        print(
+            "Score semantic   : heading =",
+            _fmt_score(semantic_score["heading"]),
+            "| subheading =",
+            _fmt_score(semantic_score["subheading"]),
+        )
+        print("Coverage         :", coverage or "-")
         print("Raw retrieval    :", retrieval_result.get("retrieval_found", False))
         for error in retrieval_result.get("search_errors") or []:
             print("Search error     :", error)
-        print("=" * 55)
+        print("=" * 60)
 
         t_format = t_rate_wait = t_llm = 0.0
         found = bool(retrieval_result.get("found"))
+        retrieval_status = retrieval_result.get("status") or "not_found"
+        status = retrieval_status
+        prompt = None
+
         if not found:
-            # Do not send unrelated/raw semantic candidates to the LLM.
-            answer = (
-                SEARCH_ERROR_MESSAGE
-                if retrieval_result.get("status") == "search_error"
-                else OUT_OF_DOMAIN_MESSAGE
-            )
+            if retrieval_status in {"search_error", "embedding_failed"}:
+                answer = SEARCH_ERROR_MESSAGE
+            elif retrieval_status == "out_of_domain":
+                answer = OUT_OF_DOMAIN_MESSAGE
+            else:
+                # Pertanyaan masih dapat berada dalam domain imigrasi, tetapi
+                # informasi spesifiknya memang tidak ditemukan di knowledge base.
+                answer = NOT_FOUND_MESSAGE
             context = "Tidak ada informasi relevan yang lolos validasi retrieval."
-            prompt = None
         else:
             t_mark = time.perf_counter()
             context = format_context(retrieval_result)
             t_format = time.perf_counter() - t_mark
+
             if not _context_has_content(context):
-                answer = OUT_OF_DOMAIN_MESSAGE
                 found = False
-                prompt = None
+                status = "context_empty"
+                answer = NOT_FOUND_MESSAGE
             else:
                 prompt = build_prompt(
                     question=effective_question,
@@ -149,6 +196,7 @@ class ImmigrationChatbot:
                     previous_question=previous_question,
                     previous_answer=previous_answer,
                 )
+
                 t_mark = time.perf_counter()
                 self.rate_limiter.wait()
                 t_rate_wait = time.perf_counter() - t_mark
@@ -156,14 +204,18 @@ class ImmigrationChatbot:
                 t_mark = time.perf_counter()
                 answer = generate_answer(prompt)
                 t_llm = time.perf_counter() - t_mark
+                status = "found"
 
         timings = dict(retrieval_result.get("timings") or {})
-        timings.update({
-            "rate_limiter_wait": t_rate_wait,
-            "llm_generate": t_llm,
-            "format_context": t_format,
-            "total": time.perf_counter() - t_start,
-        })
+        timings.update(
+            {
+                "rate_limiter_wait": t_rate_wait,
+                "llm_generate": t_llm,
+                "format_context": t_format,
+                "total": time.perf_counter() - t_start,
+            }
+        )
+
         print("TIMINGS (detik)  :", {k: round(v, 2) for k, v in timings.items()})
         print("Prompt           :", len(prompt or ""), "karakter")
 
@@ -174,7 +226,6 @@ class ImmigrationChatbot:
             )
 
         best = retrieval_result.get("best_candidate") or {}
-
         response = {
             "semantic_score": semantic_score,
             "timings": timings,
@@ -192,23 +243,31 @@ class ImmigrationChatbot:
             "retrieved_heading_id": best.get("heading_id"),
             "retrieved_subheading": best.get("subheading"),
             "retrieved_subheading_id": best.get("subheading_id"),
+            "selected_headings": selected_headings,
+            "query_scope": query_scope,
+            "scope_info": retrieval_result.get("scope_info"),
+            "coverage": coverage,
             "found": found,
-            "status": retrieval_result.get("status"),
+            # Gunakan status aktual setelah formatter, bukan selalu status awal
+            # dari retrieval. Ini mencegah found=False tetapi status='found'.
+            "status": status,
         }
 
         if evaluation:
-            # Chunk yang dikirim ke LLM, diurutkan dari skor tertinggi. LLM
-            # menerima urutan baca dokumen, tetapi metrik precision menilai
-            # peringkat retriever, jadi daftar evaluasi harus berurutan skor.
+            # Pertahankan konteks yang dipakai untuk evaluasi retrieval.
+            # Urutan skor dipakai untuk evaluasi ranking; urutan konteks yang
+            # dikirim ke LLM tetap ditentukan oleh format_context/pipeline.
             ranked = sorted(
                 retrieval_result.get("relevant_chunks", []),
-                key=lambda item: (item.get("score") is None,
-                                  -(item.get("score") or 0.0)),
+                key=lambda item: (
+                    item.get("score") is None,
+                    -(item.get("score") or 0.0),
+                ),
             )
             response["evaluation_contexts"] = [
-                item.get("content", "") for item in ranked
+                item.get("content") or item.get("document") or ""
+                for item in ranked
             ]
-            response["retrieved_score"] = (
-                retrieval_result.get("best_candidate") or {}
-            ).get("score")
+            response["retrieved_score"] = best.get("score")
+
         return response

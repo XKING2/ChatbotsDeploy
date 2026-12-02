@@ -17,8 +17,8 @@ except ImportError:
     import ragas_runner as base
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-INPUT_FILE = PROJECT_ROOT / "data" / "Excel" / "ragas_dataset_generation.xlsx"
-OUTPUT_FILE = PROJECT_ROOT / "data" / "Excel" / "Hasil_Evaluasi_Generasi_RAGAS.xlsx"
+INPUT_FILE = PROJECT_ROOT / "data" / "Excel" / "ragas_40_dataset_generation.xlsx"
+OUTPUT_FILE = PROJECT_ROOT / "data" / "Excel" / "Hasil_40_Evaluasi_Generasi_RAGAS.xlsx"
 SHEET_NAME = "Dataset Generation"
 
 BATCH_SIZE = 10
@@ -28,17 +28,12 @@ MAX_ATTEMPTS_PER_ROW = 3
 ONLY_SUCCESSFUL_GENERATION = True
 RESUME = True
 
-# Naikkan angka ini setiap prompt juri diubah agar hasil lama tidak dipakai ulang.
 PROMPT_VERSION = "v3-multi-key-model-pool"
 
-# Key GEMINI_API_KEY, GEMINI_API_KEY_1..N dideteksi otomatis dari environment.
-# GOOGLE_API_KEY tetap didukung untuk kompatibilitas dengan konfigurasi lama.
-# Prioritas model: gunakan Gemini 2.5 Flash dahulu, kemudian Gemini 3 Flash,
-# lalu Gemini 3.5 Flash. Jika kuota/model pertama habis, pool berpindah.
 MODEL_PRIORITY = [
-    "gemini-2.5-flash",
-    "gemini-3-flash-preview",
     "gemini-3.5-flash",
+    "gemini-3.6-flash",
+    "gemini-3.7-flash",
 ]
 
 

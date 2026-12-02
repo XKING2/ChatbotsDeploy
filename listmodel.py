@@ -1,7 +1,7 @@
 
 from google import genai
 from config import GEMINI_API_KEY, LLM_MODEL
-
+#GEMINI_API_KEY_2
 
 def main():
     print("=== CEK MODEL GEMINI ===")

@@ -132,8 +132,12 @@ class Catalog:
                            if normalize(text)})
         return cls(generation, headings, subheadings, patterns)
 
-    def find_explicit(self, texts):
-        """Heading dengan kecocokan terpanjang (paling spesifik) dan panjangnya."""
+    def find_all_explicit(self, texts):
+        """Semua heading yang disebut eksplisit, bukan hanya kecocokan terpanjang.
+
+        Dipakai oleh retrieval multi-entity. find_explicit() tetap dipertahankan
+        dengan perilaku lama agar entity resolution spesifik tidak berubah.
+        """
         best = {}
         for hid, target in self.patterns:
             if any(_contains(text, target) for text in texts):
@@ -141,7 +145,19 @@ class Catalog:
         if not best:
             return [], 0
         longest = max(best.values())
-        return sorted(h for h, n in best.items() if n == longest), longest
+        ordered = sorted(best, key=lambda h: (-best[h], h))
+        return ordered, longest
+
+    def find_explicit(self, texts):
+        """Heading dengan kecocokan terpanjang (paling spesifik) dan panjangnya."""
+        all_ids, longest = self.find_all_explicit(texts)
+        if not all_ids:
+            return [], 0
+        best_lengths = {}
+        for hid, target in self.patterns:
+            if hid in all_ids and any(_contains(text, target) for text in texts):
+                best_lengths[hid] = max(best_lengths.get(hid, 0), len(target))
+        return sorted(h for h in all_ids if best_lengths.get(h, 0) == longest), longest
 
 
 # ============================================================

@@ -16,21 +16,39 @@ from dotenv import load_dotenv
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
+# Muat .env sebelum membaca konfigurasi agar semua variabel terbaca.
+load_dotenv()
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 STATE_FILE = PROJECT_ROOT / "data" / "Excel" / "ragas_rate_state.json"
 
-# Gunakan satu model untuk seluruh eksperimen. Ganti hanya jika seluruh dataset
-# akan dievaluasi ulang dengan model pengganti yang sama.
 DEFAULT_LIMITS = {"rpm": 5, "rpd": 20, "tpm": 250_000}
-# SATU model juri untuk seluruh dataset. Beberapa API key (kuota berbeda) boleh
-# dipakai bergantian, tetapi modelnya harus sama agar skor sebanding.
-JUDGE_MODEL = os.getenv("RAGAS_JUDGE_MODEL", "gemini-3-flash-preview")
+
+# Lima slot API key. Nama variabel dapat diubah melalui RAGAS_JUDGE_KEY_ENVS.
 JUDGE_KEY_ENVS = [
     name.strip()
-    for name in os.getenv("RAGAS_JUDGE_KEY_ENVS", "GOOGLE_API_KEY").split(",")
+    for name in os.getenv(
+        "RAGAS_JUDGE_KEY_ENVS",
+        "GOOGLE_API_KEY,GOOGLE_API_KEY_2,GOOGLE_API_KEY_3,GOOGLE_API_KEY_4,GOOGLE_API_KEY_5",
+    ).split(",")
     if name.strip()
 ]
-EVALUATORS = [{"model": JUDGE_MODEL, "key_env": env} for env in JUDGE_KEY_ENVS]
+
+JUDGE_MODELS = [
+    name.strip()
+    for name in os.getenv(
+        "RAGAS_JUDGE_MODELS",
+        os.getenv("RAGAS_JUDGE_MODEL", "gemini-3.5-flash"),
+    ).split(",")
+    if name.strip()
+]
+JUDGE_MODEL = JUDGE_MODELS[0] if JUDGE_MODELS else "gemini-3.5-flash"
+
+EVALUATORS = [
+    {"model": model, "key_env": env}
+    for model in JUDGE_MODELS
+    for env in JUDGE_KEY_ENVS
+]
 MAX_WAIT_SECONDS = 90
 REQUEST_TIMEOUT = 300
 _now = time.time
@@ -177,16 +195,22 @@ def print_evaluator_status(evaluators: list[Evaluator]) -> None:
 
 
 def choose_evaluator(evaluators: list[Evaluator], tokens: int):
-    for ev in evaluators:
-        if ev.usable(tokens):
-            wait = ev.wait_needed(tokens)
-            if wait <= MAX_WAIT_SECONDS:
-                return ev, wait
-    candidates = [ev for ev in evaluators if ev.usable(tokens)]
-    if candidates:
-        ev = min(candidates, key=lambda x: x.wait_needed(tokens))
-        return ev, ev.wait_needed(tokens)
-    return None, 0.0
+    # Dahulukan kombinasi model/key yang bisa dipakai sekarang.
+    # Jika semuanya sedang terkena RPM/TPM cooldown, tunggu kandidat tercepat.
+    candidates = [
+        (ev, ev.wait_needed(tokens))
+        for ev in evaluators
+        if ev.usable(tokens)
+    ]
+    if not candidates:
+        return None, 0.0
+
+    ready = [(ev, wait) for ev, wait in candidates if wait <= 0]
+    if ready:
+        return ready[0]
+
+    ev, wait = min(candidates, key=lambda item: item[1])
+    return ev, wait
 
 
 def call_llm(ev: Evaluator, prompt: str) -> str:
@@ -269,20 +293,16 @@ def write_results(output_path, results: pd.DataFrame, invalid: pd.DataFrame,
 # RETRIEVAL EVALUATION: Context Precision & Context Recall
 # ============================================================
 
-RETRIEVAL_INPUT_FILE = PROJECT_ROOT / "data" / "Excel" / "ragas_dataset_retrieved.xlsx"
-RETRIEVAL_OUTPUT_FILE = PROJECT_ROOT / "data" / "Excel" / "Hasil_Evaluasi_Ragas.xlsx"
+RETRIEVAL_INPUT_FILE = PROJECT_ROOT / "data" / "Excel" / "ragas_20_dataset_retrieved.xlsx"
+RETRIEVAL_OUTPUT_FILE = PROJECT_ROOT / "data" / "Excel" / "Hasil_20_Evaluasi_Ragas.xlsx"
 RETRIEVAL_SHEET_NAME = "Dataset Evaluasi"
-RETRIEVAL_BATCH_SIZE = 5          # batch kecil: juri lebih teliti per item
+RETRIEVAL_BATCH_SIZE = 5 
 RETRIEVAL_MAX_PROMPT_TOKENS = 40_000
 RETRIEVAL_OUTPUT_TOKEN_RESERVE = 6_000
 
 
 def split_sentences(text: str) -> list[str]:
-    """
-    Pecah reference per kalimat. Tanda akhir kalimat CJK (。！？) tidak diikuti
-    spasi, sehingga dipecah tanpa syarat spasi; tanda latin (.!?) hanya
-    dipecah bila diikuti spasi agar angka seperti Rp1.000.000 tidak terpotong.
-    """
+
     parts = re.split(r"(?<=[。！？])|(?<=[.!?])\s+|\n+", str(text or "").strip())
     sentences = [part.strip() for part in parts if part and part.strip()]
     return sentences or ([str(text).strip()] if str(text or "").strip() else [])
@@ -468,14 +488,22 @@ def main() -> None:
     if RETRIEVAL_OUTPUT_FILE.exists():
         try:
             old = pd.read_excel(RETRIEVAL_OUTPUT_FILE, sheet_name="RAGAS Results", engine="openpyxl")
-            previous = old[old["status"].eq("success") & old["evaluator_model"].eq(JUDGE_MODEL)].copy()
+            previous = old[
+                old["status"].eq("success")
+                & old["evaluator_model"].isin(JUDGE_MODELS)
+            ].copy()
         except Exception:
             previous = pd.DataFrame()
     done = set(previous["row_id"]) if not previous.empty else set()
     pending = deque(r for r in data.to_dict("records") if r["row_id"] not in done)
     calls_needed = -(-len(pending) // RETRIEVAL_BATCH_SIZE)
-    calls_left = sum(max(0, ev.rpd - ev.state.used.get(ev.name, 0))
-                     for ev in evaluators if not ev.disabled)
+    calls_left = sum(
+        max(0, ev.rpd - ev.state.used.get(ev.name, 0))
+        for ev in evaluators
+        if not ev.disabled and ev.name not in ev.state.exhausted
+    )
+    print(f"Konfigurasi failover: {len(JUDGE_MODELS)} model x {len(JUDGE_KEY_ENVS)} API key "
+          f"= {len(evaluators)} kombinasi")
     print(f"Baris tersisa: {len(pending)} | panggilan dibutuhkan: ~{calls_needed} "
           f"| sisa kuota harian: {calls_left} panggilan")
     if calls_needed > calls_left:
@@ -535,7 +563,8 @@ def main() -> None:
                     **head, **values,
                     "context_precision_persen": ratio_to_percentage(values["context_precision"]),
                     "context_recall_persen": ratio_to_percentage(values["context_recall"]),
-                    "batch": call_no, "evaluator_model": ev.model, "status": "success",
+                    "batch": call_no, "evaluator_model": ev.model,
+                    "evaluator_key": ev.key_env, "status": "success",
                 })
             else:
                 attempts[row["row_id"]] = attempts.get(row["row_id"], 0) + 1
@@ -546,6 +575,7 @@ def main() -> None:
                         **head, "context_precision": pd.NA, "context_recall": pd.NA,
                         "context_precision_persen": pd.NA, "context_recall_persen": pd.NA,
                         "batch": call_no, "evaluator_model": ev.model,
+                        "evaluator_key": ev.key_env,
                         "status": "failed: respons juri tidak valid",
                     }
         if ok_rows:
