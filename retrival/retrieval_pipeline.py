@@ -9,9 +9,7 @@ from retrival.semantic_search import semantic_search
 from userquery.query_embedding import create_query_embedding
 from userquery.query_normalizer import normalize_query
 
-# ============================================================
 # KONFIGURASI
-# ============================================================
 
 HEADING_TOP_K = 10
 ALIAS_TOP_K = 30
@@ -123,9 +121,7 @@ class RetrievalPipeline:
         self.heading_collection = heading_collection
         self.chunk_collection = self.chunk_retrieval.collection
 
-    # ---------------------------------------------------------
     # KONVERSI HASIL CHROMA
-    # ---------------------------------------------------------
 
     @staticmethod
     def _rows(raw):

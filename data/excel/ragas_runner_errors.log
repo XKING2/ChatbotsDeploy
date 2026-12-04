@@ -1,0 +1,219 @@
+
+[2026-12-04T12:28:57] question=IDN-002 model=gemini-3.5-flash key_env=GEMINI_API_KEY_2
+Traceback (most recent call last):
+  File "C:\Users\IT\Documents\KanimChatbots\ragas_eval\ragas_runner.py", line 668, in run_one
+    scores = await score_one_row(row, ev)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\IT\Documents\KanimChatbots\ragas_eval\ragas_runner.py", line 644, in score_one_row
+    precision_result, recall_result = await asyncio.gather(
+                                      ^^^^^^^^^^^^^^^^^^^^^
+    ...<2 lines>...
+    )
+    ^
+  File "C:\Users\IT\Documents\KanimChatbots\venv\Lib\site-packages\ragas\metrics\collections\context_precision\metric.py", line 111, in ascore
+    result = await self.llm.agenerate(prompt_string, ContextPrecisionOutput)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\IT\Documents\KanimChatbots\venv\Lib\site-packages\ragas\llms\base.py", line 1214, in agenerate
+    result = await self.client.chat.completions.create(
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    ...<4 lines>...
+    )
+    ^
+  File "C:\Users\IT\Documents\KanimChatbots\venv\Lib\site-packages\instructor\v2\core\client.py", line 897, in create
+    return await self.create_fn(
+           ^^^^^^^^^^^^^^^^^^^^^
+    ...<7 lines>...
+    )
+    ^
+  File "C:\Users\IT\Documents\KanimChatbots\venv\Lib\site-packages\instructor\v2\core\patch.py", line 472, in new_create_async
+    response = await retry_async_v2(
+               ^^^^^^^^^^^^^^^^^^^^^
+    ...<11 lines>...
+    )
+    ^
+  File "C:\Users\IT\Documents\KanimChatbots\venv\Lib\site-packages\instructor\v2\core\retry.py", line 548, in retry_async_v2
+    async for attempt in max_retries_instance:
+    ...<123 lines>...
+                raise
+  File "C:\Users\IT\Documents\KanimChatbots\venv\Lib\site-packages\tenacity\asyncio\__init__.py", line 170, in __anext__
+    do = await self.iter(retry_state=self._retry_state)
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\IT\Documents\KanimChatbots\venv\Lib\site-packages\tenacity\asyncio\__init__.py", line 157, in iter
+    result = await action(retry_state)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\IT\Documents\KanimChatbots\venv\Lib\site-packages\tenacity\_utils.py", line 111, in inner
+    return call(*args, **kwargs)
+  File "C:\Users\IT\Documents\KanimChatbots\venv\Lib\site-packages\tenacity\__init__.py", line 393, in <lambda>
+    self._add_action_func(lambda rs: rs.outcome.result())
+                                     ~~~~~~~~~~~~~~~~~^^
+  File "C:\Users\IT\AppData\Local\Programs\Python\Python313\Lib\concurrent\futures\_base.py", line 449, in result
+    return self.__get_result()
+           ~~~~~~~~~~~~~~~~~^^
+  File "C:\Users\IT\AppData\Local\Programs\Python\Python313\Lib\concurrent\futures\_base.py", line 401, in __get_result
+    raise self._exception
+  File "C:\Users\IT\Documents\KanimChatbots\venv\Lib\site-packages\instructor\v2\core\retry.py", line 598, in retry_async_v2
+    parsed = handlers.response_parser(
+        response=response,
+    ...<4 lines>...
+        is_async=True,
+    )
+  File "C:\Users\IT\Documents\KanimChatbots\venv\Lib\site-packages\instructor\v2\providers\openai\handlers.py", line 1115, in parse_response
+    raise IncompleteOutputException(last_completion=response)
+instructor.v2.core.errors.IncompleteOutputException: The output is incomplete due to a max_tokens length limit.
+
+
+[2026-12-04T12:28:57] question=IDN-003 model=gemini-3.5-flash key_env=GEMINI_API_KEY_5
+Traceback (most recent call last):
+  File "C:\Users\IT\Documents\KanimChatbots\venv\Lib\site-packages\instructor\v2\core\retry.py", line 548, in retry_async_v2
+    async for attempt in max_retries_instance:
+    ...<123 lines>...
+                raise
+  File "C:\Users\IT\Documents\KanimChatbots\venv\Lib\site-packages\tenacity\asyncio\__init__.py", line 170, in __anext__
+    do = await self.iter(retry_state=self._retry_state)
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\IT\Documents\KanimChatbots\venv\Lib\site-packages\tenacity\asyncio\__init__.py", line 157, in iter
+    result = await action(retry_state)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\IT\Documents\KanimChatbots\venv\Lib\site-packages\tenacity\_utils.py", line 111, in inner
+    return call(*args, **kwargs)
+  File "C:\Users\IT\Documents\KanimChatbots\venv\Lib\site-packages\tenacity\__init__.py", line 393, in <lambda>
+    self._add_action_func(lambda rs: rs.outcome.result())
+                                     ~~~~~~~~~~~~~~~~~^^
+  File "C:\Users\IT\AppData\Local\Programs\Python\Python313\Lib\concurrent\futures\_base.py", line 449, in result
+    return self.__get_result()
+           ~~~~~~~~~~~~~~~~~^^
+  File "C:\Users\IT\AppData\Local\Programs\Python\Python313\Lib\concurrent\futures\_base.py", line 401, in __get_result
+    raise self._exception
+  File "C:\Users\IT\Documents\KanimChatbots\venv\Lib\site-packages\instructor\v2\core\retry.py", line 557, in retry_async_v2
+    response = await func(*args, **kwargs)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\IT\Documents\KanimChatbots\venv\Lib\site-packages\openai\resources\chat\completions\completions.py", line 3413, in create
+    return await self._post(
+           ^^^^^^^^^^^^^^^^^
+    ...<55 lines>...
+    )
+    ^
+  File "C:\Users\IT\Documents\KanimChatbots\venv\Lib\site-packages\openai\_base_client.py", line 2090, in post
+    return await self.request(cast_to, opts, stream=stream, stream_cls=stream_cls)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\IT\Documents\KanimChatbots\venv\Lib\site-packages\openai\_base_client.py", line 1875, in request
+    raise self._make_status_error_from_response(err.response) from None
+openai.InternalServerError: Error code: 503
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "C:\Users\IT\Documents\KanimChatbots\ragas_eval\ragas_runner.py", line 668, in run_one
+    scores = await score_one_row(row, ev)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\IT\Documents\KanimChatbots\ragas_eval\ragas_runner.py", line 644, in score_one_row
+    precision_result, recall_result = await asyncio.gather(
+                                      ^^^^^^^^^^^^^^^^^^^^^
+    ...<2 lines>...
+    )
+    ^
+  File "C:\Users\IT\Documents\KanimChatbots\venv\Lib\site-packages\ragas\metrics\collections\context_precision\metric.py", line 111, in ascore
+    result = await self.llm.agenerate(prompt_string, ContextPrecisionOutput)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\IT\Documents\KanimChatbots\venv\Lib\site-packages\ragas\llms\base.py", line 1214, in agenerate
+    result = await self.client.chat.completions.create(
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    ...<4 lines>...
+    )
+    ^
+  File "C:\Users\IT\Documents\KanimChatbots\venv\Lib\site-packages\instructor\v2\core\client.py", line 897, in create
+    return await self.create_fn(
+           ^^^^^^^^^^^^^^^^^^^^^
+    ...<7 lines>...
+    )
+    ^
+  File "C:\Users\IT\Documents\KanimChatbots\venv\Lib\site-packages\instructor\v2\core\patch.py", line 472, in new_create_async
+    response = await retry_async_v2(
+               ^^^^^^^^^^^^^^^^^^^^^
+    ...<11 lines>...
+    )
+    ^
+  File "C:\Users\IT\Documents\KanimChatbots\venv\Lib\site-packages\instructor\v2\core\retry.py", line 693, in retry_async_v2
+    raise InstructorRetryException(
+    ...<7 lines>...
+    ) from e
+instructor.v2.core.errors.InstructorRetryException: Error code: 503
+
+
+[2026-12-04T12:28:57] question=IDN-005 model=gemini-3.5-flash key_env=GEMINI_API_KEY_3
+Traceback (most recent call last):
+  File "C:\Users\IT\Documents\KanimChatbots\venv\Lib\site-packages\instructor\v2\core\retry.py", line 548, in retry_async_v2
+    async for attempt in max_retries_instance:
+    ...<123 lines>...
+                raise
+  File "C:\Users\IT\Documents\KanimChatbots\venv\Lib\site-packages\tenacity\asyncio\__init__.py", line 170, in __anext__
+    do = await self.iter(retry_state=self._retry_state)
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\IT\Documents\KanimChatbots\venv\Lib\site-packages\tenacity\asyncio\__init__.py", line 157, in iter
+    result = await action(retry_state)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\IT\Documents\KanimChatbots\venv\Lib\site-packages\tenacity\_utils.py", line 111, in inner
+    return call(*args, **kwargs)
+  File "C:\Users\IT\Documents\KanimChatbots\venv\Lib\site-packages\tenacity\__init__.py", line 393, in <lambda>
+    self._add_action_func(lambda rs: rs.outcome.result())
+                                     ~~~~~~~~~~~~~~~~~^^
+  File "C:\Users\IT\AppData\Local\Programs\Python\Python313\Lib\concurrent\futures\_base.py", line 449, in result
+    return self.__get_result()
+           ~~~~~~~~~~~~~~~~~^^
+  File "C:\Users\IT\AppData\Local\Programs\Python\Python313\Lib\concurrent\futures\_base.py", line 401, in __get_result
+    raise self._exception
+  File "C:\Users\IT\Documents\KanimChatbots\venv\Lib\site-packages\instructor\v2\core\retry.py", line 557, in retry_async_v2
+    response = await func(*args, **kwargs)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\IT\Documents\KanimChatbots\venv\Lib\site-packages\openai\resources\chat\completions\completions.py", line 3413, in create
+    return await self._post(
+           ^^^^^^^^^^^^^^^^^
+    ...<55 lines>...
+    )
+    ^
+  File "C:\Users\IT\Documents\KanimChatbots\venv\Lib\site-packages\openai\_base_client.py", line 2090, in post
+    return await self.request(cast_to, opts, stream=stream, stream_cls=stream_cls)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\IT\Documents\KanimChatbots\venv\Lib\site-packages\openai\_base_client.py", line 1875, in request
+    raise self._make_status_error_from_response(err.response) from None
+openai.RateLimitError: Error code: 429
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "C:\Users\IT\Documents\KanimChatbots\ragas_eval\ragas_runner.py", line 668, in run_one
+    scores = await score_one_row(row, ev)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\IT\Documents\KanimChatbots\ragas_eval\ragas_runner.py", line 644, in score_one_row
+    precision_result, recall_result = await asyncio.gather(
+                                      ^^^^^^^^^^^^^^^^^^^^^
+    ...<2 lines>...
+    )
+    ^
+  File "C:\Users\IT\Documents\KanimChatbots\venv\Lib\site-packages\ragas\metrics\collections\context_precision\metric.py", line 111, in ascore
+    result = await self.llm.agenerate(prompt_string, ContextPrecisionOutput)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\IT\Documents\KanimChatbots\venv\Lib\site-packages\ragas\llms\base.py", line 1214, in agenerate
+    result = await self.client.chat.completions.create(
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    ...<4 lines>...
+    )
+    ^
+  File "C:\Users\IT\Documents\KanimChatbots\venv\Lib\site-packages\instructor\v2\core\client.py", line 897, in create
+    return await self.create_fn(
+           ^^^^^^^^^^^^^^^^^^^^^
+    ...<7 lines>...
+    )
+    ^
+  File "C:\Users\IT\Documents\KanimChatbots\venv\Lib\site-packages\instructor\v2\core\patch.py", line 472, in new_create_async
+    response = await retry_async_v2(
+               ^^^^^^^^^^^^^^^^^^^^^
+    ...<11 lines>...
+    )
+    ^
+  File "C:\Users\IT\Documents\KanimChatbots\venv\Lib\site-packages\instructor\v2\core\retry.py", line 693, in retry_async_v2
+    raise InstructorRetryException(
+    ...<7 lines>...
+    ) from e
+instructor.v2.core.errors.InstructorRetryException: Error code: 429
+

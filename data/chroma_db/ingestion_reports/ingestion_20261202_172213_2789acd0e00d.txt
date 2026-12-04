@@ -1,0 +1,121 @@
+=================================================================
+KNOWLEDGE BASE INGESTION
+=================================================================
+PDF          : C:\Users\IT\Documents\KanimChatbots\data\pdf\TesT Update Data2.pdf
+Source ID    : src_84ce93198446119e
+Source file  : test update data2.pdf
+Force        : False
+Generation   : 38a2234e8e7b
+Database     : {'generation': '38a2234e8e7b', 'chunk_collection': 'knowledge_chunks__g_38a2234e8e7b', 'heading_collection': 'knowledge_headings__g_38a2234e8e7b', 'chunk_count': 335, 'heading_count': 3057}
+
+=================================================================
+[1/8] Parsing dan preprocessing PDF
+=================================================================
+Blok hasil parsing: 4
+Blok setelah preprocessing: 4
+
+=================================================================
+[2/8] Membentuk section, chunk, heading, dan subheading
+=================================================================
+Section   : 1
+Chunk     : 1
+Heading   : 1
+  PERPANJANGAN VISA ON ARRIVAL (VOA) > Sistem Mekanisme dan Prosedur
+
+=================================================================
+[3/8] Menyiapkan alias heading dan subheading
+=================================================================
+Alias heading yang perlu dibuat: 0
+Alias subheading yang perlu dibuat: 0
+Record heading yang diproses: 27
+
+=================================================================
+[4/8] Membandingkan ID dan hash
+=================================================================
+
+Perbandingan CHUNK:
+  BARU    : 1
+  BERUBAH : 0
+  SAMA    : 0
+  HAPUS   : 0
+
+Perbandingan HEADING:
+  BARU    : 0
+  BERUBAH : 1
+  SAMA    : 26
+  HAPUS   : 0
+
+Sumber PDF di database aktif:
+  src_e00dcba580b6ac94 | dataset_sop_kanim.pdf | 334 chunk
+  src_ecf5cf6620074136 | test update data.pdf | 1 chunk
+
+=================================================================
+[5/8] Membuat staging dan mempertahankan seluruh data lama
+=================================================================
+Generation staging: 2789acd0e00d
+  Menyalin chunk: 335/335
+  Menyalin heading: 500/3057
+  Menyalin heading: 1000/3057
+  Menyalin heading: 1500/3057
+  Menyalin heading: 2000/3057
+  Menyalin heading: 2500/3057
+  Menyalin heading: 3000/3057
+  Menyalin heading: 3057/3057
+Total chunk awal staging: 335
+Total heading awal staging: 3057
+
+=================================================================
+[6/8] Menambahkan, memperbarui, dan menghapus chunk
+=================================================================
+
+Chunk:
+  Total item       : 1
+  Vektor digunakan : 0
+  Embedding baru   : 1
+  Progress embedding: 1/1
+Chunk lama yang dihapus: 0
+Chunk PDF lain yang digantikan: 2
+  DIGANTIKAN: src_e00dcba580b6ac94::src_e00dcba580b6ac94::sub_97940287fc48_o1_c1 | dataset_sop_kanim.pdf
+  DIGANTIKAN: src_e00dcba580b6ac94::src_e00dcba580b6ac94::sub_97940287fc48_o1_c2 | dataset_sop_kanim.pdf
+Chunk baru/berubah disimpan: 1
+Chunk lama dihapus: 0
+
+=================================================================
+[7/8] Memperbarui heading, subheading, dan alias
+=================================================================
+
+Heading:
+  Total item       : 27
+  Vektor digunakan : 26
+  Embedding baru   : 1
+  Progress embedding: 1/1
+Heading/subheading/alias yang tidak digunakan lagi: 0
+
+=================================================================
+[8/8] Validasi dan aktivasi database
+=================================================================
+Validasi berhasil.
+Total chunk: 334
+Total heading: 3057
+
+Membangun knowledge_index.json dari seluruh dokumen...
+Knowledge index diperbarui dari 334 chunk seluruh dokumen.
+
+Database berhasil diaktifkan:
+38a2234e8e7b -> 2789acd0e00d
+Generation lama dihapus: 1de5663d344c
+
+=================================================================
+INGESTION BERHASIL
+=================================================================
+PDF             : test update data2.pdf
+Generation      : 2789acd0e00d
+Chunk BARU      : 1
+Chunk BERUBAH   : 0
+Chunk SAMA      : 0
+Chunk DIHAPUS   : 0
+Chunk DIGANTIKAN: 2
+Total chunk DB  : 334
+Total heading DB: 3057
+Waktu proses    : 14.98 detik
+Database        : {'generation': '2789acd0e00d', 'chunk_collection': 'knowledge_chunks__g_2789acd0e00d', 'heading_collection': 'knowledge_headings__g_2789acd0e00d', 'chunk_count': 334, 'heading_count': 3057}

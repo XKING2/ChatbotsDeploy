@@ -1,53 +1,29 @@
-
 from google import genai
+from google.genai import types
 from config import GEMINI_API_KEY, LLM_MODEL
-#GEMINI_API_KEY_2
 
-def main():
-    print("=== CEK MODEL GEMINI ===")
-    print(f"Model dari config: {LLM_MODEL}")
+client = genai.Client(
+    api_key=GEMINI_API_KEY,
+    http_options=types.HttpOptions(api_version="v1beta")
+)
 
-    if not GEMINI_API_KEY:
-        print("[ERROR] GEMINI_API_KEY tidak ditemukan di .env/config.py")
-        return
+print("=== MODEL YANG DIDUKUNG ===")
 
-    try:
-        client = genai.Client(api_key=GEMINI_API_KEY)
+models = list(client.models.list())
 
-        # Cek apakah API key dapat digunakan
-        print("\n[INFO] Mengambil daftar model dari Gemini API...\n")
+for model in models:
+    if "generateContent" in (model.supported_actions or []):
+        print(f"[SUPPORTED] {model.name}")
 
-        models = list(client.models.list())
+print("\n=== TEST MODEL CONFIG ===")
+print(f"Model: {LLM_MODEL}")
 
-        if not models:
-            print("[INFO] Tidak ada model yang dikembalikan API.")
-            return
+try:
+    response = client.models.generate_content(
+        model=LLM_MODEL,
+        contents="Balas hanya: TEST BERHASIL"
+    )
+    print("[SUCCESS]", response.text)
 
-        for model in models:
-            name = getattr(model, "name", "Unknown")
-            supported = getattr(
-                model, "supported_actions", []
-            )
-
-            if "generateContent" in supported:
-                print(f"[SUPPORTED] {name}")
-            else:
-                print(f"[MODEL] {name}")
-
-        print("\n=== TEST MODEL DARI CONFIG ===")
-
-        response = client.models.generate_content(
-            model=LLM_MODEL,
-            contents="Balas hanya dengan teks: TEST BERHASIL"
-        )
-
-        print(f"Model yang diminta: {LLM_MODEL}")
-        print(f"Respons: {response.text}")
-        print("\n[OK] Request berhasil.")
-
-    except Exception as e:
-        print(f"\n[ERROR] {type(e).__name__}: {e}")
-
-
-if __name__ == "__main__":
-    main()
+except Exception as e:
+    print("[FAILED]", e)

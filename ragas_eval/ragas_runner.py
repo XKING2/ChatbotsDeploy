@@ -16,39 +16,32 @@ from dotenv import load_dotenv
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
-# Muat .env sebelum membaca konfigurasi agar semua variabel terbaca.
-load_dotenv()
-
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+ENV_FILE = PROJECT_ROOT / ".env"
 STATE_FILE = PROJECT_ROOT / "data" / "Excel" / "ragas_rate_state.json"
 
+# PENTING: .env harus dibaca SEBELUM JUDGE_MODEL / JUDGE_KEY_ENVS dibuat.
+# Sebelumnya load_dotenv() baru dipanggil di main(), sehingga konfigurasi
+# module-level hanya membaca default GOOGLE_API_KEY.
+if ENV_FILE.exists():
+    load_dotenv(dotenv_path=ENV_FILE, override=False)
+else:
+    load_dotenv(override=False)
+
+# Gunakan satu model untuk seluruh eksperimen. Ganti hanya jika seluruh dataset
+# akan dievaluasi ulang dengan model pengganti yang sama.
 DEFAULT_LIMITS = {"rpm": 5, "rpd": 20, "tpm": 250_000}
-
-# Lima slot API key. Nama variabel dapat diubah melalui RAGAS_JUDGE_KEY_ENVS.
-JUDGE_KEY_ENVS = [
-    name.strip()
-    for name in os.getenv(
-        "RAGAS_JUDGE_KEY_ENVS",
-        "GOOGLE_API_KEY,GOOGLE_API_KEY_2,GOOGLE_API_KEY_3,GOOGLE_API_KEY_4,GOOGLE_API_KEY_5",
-    ).split(",")
+JUDGE_MODEL = os.getenv("RAGAS_JUDGE_MODEL", "gemini-3-flash-preview").strip()
+_raw_key_envs = os.getenv(
+    "RAGAS_JUDGE_KEY_ENVS",
+    "GOOGLE_API_KEY,GOOGLE_API_KEY_1,GOOGLE_API_KEY_2,GOOGLE_API_KEY_3,GOOGLE_API_KEY_4,GOOGLE_API_KEY_5",
+)
+JUDGE_KEY_ENVS = list(dict.fromkeys(
+    name.strip().strip('\"').strip("'")
+    for name in _raw_key_envs.split(",")
     if name.strip()
-]
-
-JUDGE_MODELS = [
-    name.strip()
-    for name in os.getenv(
-        "RAGAS_JUDGE_MODELS",
-        os.getenv("RAGAS_JUDGE_MODEL", "gemini-3.5-flash"),
-    ).split(",")
-    if name.strip()
-]
-JUDGE_MODEL = JUDGE_MODELS[0] if JUDGE_MODELS else "gemini-3.5-flash"
-
-EVALUATORS = [
-    {"model": model, "key_env": env}
-    for model in JUDGE_MODELS
-    for env in JUDGE_KEY_ENVS
-]
+))
+EVALUATORS = [{"model": JUDGE_MODEL, "key_env": env} for env in JUDGE_KEY_ENVS]
 MAX_WAIT_SECONDS = 90
 REQUEST_TIMEOUT = 300
 _now = time.time
@@ -111,19 +104,24 @@ class RateState:
         self.day = _quota_day()
         self.used: dict[str, int] = {}
         self.exhausted: dict[str, str] = {}
+        self.next_key_index = 0
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             if data.get("day") == self.day:
                 self.used = dict(data.get("used", {}))
                 saved = data.get("exhausted", {})
                 self.exhausted = dict(saved) if isinstance(saved, dict) else {}
+                self.next_key_index = max(0, int(data.get("next_key_index", 0)))
         except (OSError, ValueError, TypeError):
             pass
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(json.dumps({
-            "day": self.day, "used": self.used, "exhausted": self.exhausted
+            "day": self.day,
+            "used": self.used,
+            "exhausted": self.exhausted,
+            "next_key_index": self.next_key_index,
         }, indent=2), encoding="utf-8")
 
 
@@ -194,22 +192,43 @@ def print_evaluator_status(evaluators: list[Evaluator]) -> None:
         print(f"  {ev.model} [{ev.key_env}] -> {ev.status_text()}")
 
 
-def choose_evaluator(evaluators: list[Evaluator], tokens: int):
-    # Dahulukan kombinasi model/key yang bisa dipakai sekarang.
-    # Jika semuanya sedang terkena RPM/TPM cooldown, tunggu kandidat tercepat.
-    candidates = [
-        (ev, ev.wait_needed(tokens))
-        for ev in evaluators
-        if ev.usable(tokens)
-    ]
+def choose_evaluator(evaluators: list[Evaluator], tokens: int, state: RateState):
+    """Pilih satu key per batch dengan rotasi round-robin.
+
+    Satu batch tetap satu request ke satu model yang sama. Key hanya berganti
+    antar-batch, bukan dibagi per pertanyaan.
+    """
+    if not evaluators:
+        return None, 0.0
+
+    total = len(evaluators)
+    start = state.next_key_index % total
+    candidates = []
+
+    # Susun kandidat berdasarkan urutan rotasi dari cursor terakhir.
+    for offset in range(total):
+        index = (start + offset) % total
+        ev = evaluators[index]
+        if ev.usable(tokens):
+            wait = ev.wait_needed(tokens)
+            candidates.append((wait, offset, index, ev))
+
     if not candidates:
         return None, 0.0
 
-    ready = [(ev, wait) for ev, wait in candidates if wait <= 0]
+    # Jangan menunggu key yang sedang dibatasi jika key project lain siap.
+    ready = [item for item in candidates if item[0] <= 0]
     if ready:
-        return ready[0]
+        chosen = min(ready, key=lambda item: item[1])
+    else:
+        within_wait = [item for item in candidates if item[0] <= MAX_WAIT_SECONDS]
+        pool = within_wait or candidates
+        # Pilih waktu tunggu terpendek; jika sama, tetap hormati urutan rotasi.
+        chosen = min(pool, key=lambda item: (item[0], item[1]))
 
-    ev, wait = min(candidates, key=lambda item: item[1])
+    wait, _, index, ev = chosen
+    state.next_key_index = (index + 1) % total
+    state.save()
     return ev, wait
 
 
@@ -218,11 +237,19 @@ def call_llm(ev: Evaluator, prompt: str) -> str:
     from google.genai import types
 
     key = ev.api_key
+
+    if not key:
+        raise ValueError(f"API key {ev.key_env} tidak ditemukan.")
+
     if key not in _clients:
         _clients[key] = genai.Client(
             api_key=key,
-            http_options=types.HttpOptions(timeout=REQUEST_TIMEOUT * 1000),
+            http_options=types.HttpOptions(
+                api_version="v1beta",
+                timeout=REQUEST_TIMEOUT * 1000,
+            ),
         )
+
     response = _clients[key].models.generate_content(
         model=ev.model,
         contents=prompt,
@@ -232,10 +259,14 @@ def call_llm(ev: Evaluator, prompt: str) -> str:
             max_output_tokens=40_000,
         ),
     )
+
     try:
-        LAST_CALL["finish_reason"] = str(response.candidates[0].finish_reason)
+        LAST_CALL["finish_reason"] = str(
+            response.candidates[0].finish_reason
+        )
     except (AttributeError, IndexError, TypeError):
         LAST_CALL["finish_reason"] = "unknown"
+
     return response.text or ""
 
 
@@ -293,16 +324,20 @@ def write_results(output_path, results: pd.DataFrame, invalid: pd.DataFrame,
 # RETRIEVAL EVALUATION: Context Precision & Context Recall
 # ============================================================
 
-RETRIEVAL_INPUT_FILE = PROJECT_ROOT / "data" / "Excel" / "ragas_20_dataset_retrieved.xlsx"
-RETRIEVAL_OUTPUT_FILE = PROJECT_ROOT / "data" / "Excel" / "Hasil_20_Evaluasi_Ragas.xlsx"
+RETRIEVAL_INPUT_FILE = PROJECT_ROOT / "data" / "Excel" / "ragas_dataset_retrieved_valid.xlsx"
+RETRIEVAL_OUTPUT_FILE = PROJECT_ROOT / "data" / "Excel" / "Hasil_Evaluasi_Ragas.xlsx"
 RETRIEVAL_SHEET_NAME = "Dataset Evaluasi"
-RETRIEVAL_BATCH_SIZE = 5 
+RETRIEVAL_BATCH_SIZE = 5          # batch kecil: juri lebih teliti per item
 RETRIEVAL_MAX_PROMPT_TOKENS = 40_000
 RETRIEVAL_OUTPUT_TOKEN_RESERVE = 6_000
 
 
 def split_sentences(text: str) -> list[str]:
-
+    """
+    Pecah reference per kalimat. Tanda akhir kalimat CJK (。！？) tidak diikuti
+    spasi, sehingga dipecah tanpa syarat spasi; tanda latin (.!?) hanya
+    dipecah bila diikuti spasi agar angka seperti Rp1.000.000 tidak terpotong.
+    """
     parts = re.split(r"(?<=[。！？])|(?<=[.!?])\s+|\n+", str(text or "").strip())
     sentences = [part.strip() for part in parts if part and part.strip()]
     return sentences or ([str(text).strip()] if str(text or "").strip() else [])
@@ -474,7 +509,9 @@ def make_retrieval_summary(results: pd.DataFrame) -> pd.DataFrame:
 
 
 def main() -> None:
-    load_dotenv()
+    print(f"File .env: {ENV_FILE} | ditemukan={ENV_FILE.exists()}")
+    print(f"Model juri: {JUDGE_MODEL}")
+    print(f"API key env terkonfigurasi: {', '.join(JUDGE_KEY_ENVS)}")
     if not 1 <= RETRIEVAL_BATCH_SIZE <= 20:
         raise ValueError("RETRIEVAL_BATCH_SIZE harus antara 1 dan 20.")
     data, invalid = load_retrieval_dataset(RETRIEVAL_INPUT_FILE)
@@ -488,22 +525,14 @@ def main() -> None:
     if RETRIEVAL_OUTPUT_FILE.exists():
         try:
             old = pd.read_excel(RETRIEVAL_OUTPUT_FILE, sheet_name="RAGAS Results", engine="openpyxl")
-            previous = old[
-                old["status"].eq("success")
-                & old["evaluator_model"].isin(JUDGE_MODELS)
-            ].copy()
+            previous = old[old["status"].eq("success") & old["evaluator_model"].eq(JUDGE_MODEL)].copy()
         except Exception:
             previous = pd.DataFrame()
     done = set(previous["row_id"]) if not previous.empty else set()
     pending = deque(r for r in data.to_dict("records") if r["row_id"] not in done)
     calls_needed = -(-len(pending) // RETRIEVAL_BATCH_SIZE)
-    calls_left = sum(
-        max(0, ev.rpd - ev.state.used.get(ev.name, 0))
-        for ev in evaluators
-        if not ev.disabled and ev.name not in ev.state.exhausted
-    )
-    print(f"Konfigurasi failover: {len(JUDGE_MODELS)} model x {len(JUDGE_KEY_ENVS)} API key "
-          f"= {len(evaluators)} kombinasi")
+    calls_left = sum(max(0, ev.rpd - ev.state.used.get(ev.name, 0))
+                     for ev in evaluators if not ev.disabled)
     print(f"Baris tersisa: {len(pending)} | panggilan dibutuhkan: ~{calls_needed} "
           f"| sisa kuota harian: {calls_left} panggilan")
     if calls_needed > calls_left:
@@ -532,7 +561,7 @@ def main() -> None:
             estimated += cost
         prompt, metadata = build_retrieval_prompt(batch)
         token_count = estimate_tokens(prompt) + RETRIEVAL_OUTPUT_TOKEN_RESERVE
-        ev, wait = choose_evaluator(evaluators, token_count)
+        ev, wait = choose_evaluator(evaluators, token_count, state)
         if ev is None:
             pending.extendleft(reversed(batch))
             print("Kuota/model evaluator tidak tersedia; proses dihentikan.")
@@ -540,6 +569,13 @@ def main() -> None:
         if wait > 0:
             _sleep(wait)
         call_no += 1
+        question_ids = ", ".join(str(row.get("question_id", row.get("row_id"))) for row in batch)
+        print(
+            f"\n[BATCH {call_no}] {len(batch)} pertanyaan | "
+            f"model={ev.model} | API key env={ev.key_env} | "
+            f"project-key-fingerprint={ev.name.split(':', 1)[0]}"
+        )
+        print(f"  Pertanyaan: {question_ids}")
         try:
             ev.record(token_count)
             raw = call_llm(ev, prompt)
@@ -563,8 +599,7 @@ def main() -> None:
                     **head, **values,
                     "context_precision_persen": ratio_to_percentage(values["context_precision"]),
                     "context_recall_persen": ratio_to_percentage(values["context_recall"]),
-                    "batch": call_no, "evaluator_model": ev.model,
-                    "evaluator_key": ev.key_env, "status": "success",
+                    "batch": call_no, "evaluator_model": ev.model, "status": "success",
                 })
             else:
                 attempts[row["row_id"]] = attempts.get(row["row_id"], 0) + 1
@@ -575,14 +610,16 @@ def main() -> None:
                         **head, "context_precision": pd.NA, "context_recall": pd.NA,
                         "context_precision_persen": pd.NA, "context_recall_persen": pd.NA,
                         "batch": call_no, "evaluator_model": ev.model,
-                        "evaluator_key": ev.key_env,
                         "status": "failed: respons juri tidak valid",
                     }
         if ok_rows:
             frames.append(pd.DataFrame(ok_rows))
         pending.extendleft(reversed(retry))
         checkpoint()
-        print(f"[Batch {call_no}] {ev.model}: {len(ok_rows)}/{len(batch)} berhasil")
+        print(
+            f"[SELESAI BATCH {call_no}] {ev.key_env} | {ev.model}: "
+            f"{len(ok_rows)}/{len(batch)} pertanyaan berhasil"
+        )
 
     checkpoint()
     print(f"Hasil retrieval: {RETRIEVAL_OUTPUT_FILE}")

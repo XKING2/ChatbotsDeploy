@@ -1,0 +1,11 @@
+{
+  "day": "2026-12-03",
+  "used": {
+    "gemini-3.5-flash:0fe4227f15": 7,
+    "gemini-3.5-flash:bf84dbaac8": 2,
+    "gemini-3.5-flash:335cb747d7": 4,
+    "gemini-3.5-flash:2c58fc34e2": 3,
+    "gemini-3.5-flash:4eddc1b497": 9
+  },
+  "exhausted": {}
+}
