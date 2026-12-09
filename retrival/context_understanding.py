@@ -58,23 +58,137 @@ def normalize(text: Any) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+# Bentuk kata yang memang ekuivalen untuk mengenali nama layanan.
+# Daftar ini sengaja dibatasi; bukan stemmer umum agar kata yang berbeda makna
+# tidak dilebur dan tidak mengubah pencarian semantic.
+_TOKEN_VARIANT_GROUPS = (
+    {"perpanjang", "perpanjangan", "memperpanjang",
+     "extend", "extends", "extended", "extending", "extension", "extensions",
+     "renew", "renews", "renewed", "renewing", "renewal", "renewals"},
+    {"buat", "membuat", "pembuatan", "bikin"},
+    {"apply", "applies", "applied", "applying", "application", "applications"},
+)
+_TOKEN_CANONICAL = {
+    variant: min(group)
+    for group in _TOKEN_VARIANT_GROUPS
+    for variant in group
+}
+_ACTION_CANONICAL = {
+    _TOKEN_CANONICAL[token]
+    for group in _TOKEN_VARIANT_GROUPS
+    for token in group
+}
+
+# Kata umum tidak boleh menjadi explicit heading sendirian, walaupun kebetulan
+# hanya muncul di satu alias dalam snapshot katalog.
+_GENERIC_EXPLICIT_TOKENS = {
+    "apa", "apakah", "itu", "ini", "yang", "dan", "atau", "untuk", "dari",
+    "dengan", "dalam", "pada", "di", "ke", "berapa", "lama", "bagaimana",
+    "kapan", "dimana", "mana", "siapa", "mengapa", "kenapa", "proses",
+    "cara", "syarat", "persyaratan", "dokumen", "biaya", "tarif", "harga",
+    "layanan", "service", "services", "immigration", "imigrasi", "visa",
+    "paspor", "passport", "baru", "new", "buat", "membuat", "pembuatan",
+    "bikin", "perpanjang", "perpanjangan", "memperpanjang", "extend",
+    "extension", "renew", "renewal", "apply", "application", "create",
+    "the", "a", "an", "of", "for", "to", "in", "on", "is", "are",
+    "what", "how", "when", "where", "who", "which", "do", "does",
+}
+
+
+def _canonical_token(token: str) -> str:
+    return _TOKEN_CANONICAL.get(token, token)
+
+
+def _same_token(left: str, right: str) -> bool:
+    return _canonical_token(left) == _canonical_token(right)
+
+
 def _contains(query: str, target: str) -> bool:
     """
-    Target ada di query sebagai urutan KATA utuh (tidak memotong di tengah
-    kata). Teks CJK tidak berspasi, jadi dicocokkan sebagai substring.
+    Kecocokan frasa utuh: target harus muncul sebagai urutan kata di query.
+    Teks CJK tetap memakai pencocokan substring karena umumnya tidak berspasi.
     """
     if not query or not target:
         return False
 
     if CJK.search(target):
-        return len(target.replace(" ", "")) >= 2 and (
-            target.replace(" ", "") in query.replace(" ", "")
-        )
+        compact_target = target.replace(" ", "")
+        return len(compact_target) >= 2 and compact_target in query.replace(" ", "")
 
     q, t = query.split(), target.split()
     if not t or (len(t) == 1 and len(t[0]) < 3) or len(t) > len(q):
         return False
     return any(q[i:i + len(t)] == t for i in range(len(q) - len(t) + 1))
+
+
+def _contains_equivalent(query: str, target: str) -> bool:
+    """Seperti _contains(), tetapi menerima variasi kata layanan yang terbatas."""
+    if _contains(query, target):
+        return True
+    if not query or not target or CJK.search(target):
+        return False
+
+    q, t = query.split(), target.split()
+    if not t or len(t) > len(q):
+        return False
+    return any(
+        all(_same_token(q[i + j], token) for j, token in enumerate(t))
+        for i in range(len(q) - len(t) + 1)
+    )
+
+
+def _partial_action_phrase_length(query: str, target: str) -> int:
+    """Cari frasa parsial >=2 token yang mengandung kata tindakan layanan.
+
+    Ini membuat 'pembuatan KITAS' dapat cocok dengan alias 'buat KITAS baru',
+    tanpa menjadikan kata umum seperti 'berapa lama' sebagai explicit match.
+    """
+    if not query or not target or CJK.search(target):
+        return 0
+
+    q, t = query.split(), target.split()
+    max_size = min(len(q), len(t))
+    for size in range(max_size, 1, -1):
+        for qi in range(len(q) - size + 1):
+            q_span = q[qi:qi + size]
+            if not any(_canonical_token(token) in _ACTION_CANONICAL for token in q_span):
+                continue
+            for ti in range(len(t) - size + 1):
+                t_span = t[ti:ti + size]
+                if all(_same_token(a, b) for a, b in zip(q_span, t_span)):
+                    return size
+    return 0
+
+
+def _contains_action_entity_pair(query: str, target: str) -> bool:
+    """Cocokkan tindakan + nama layanan meski urutannya tidak berdampingan.
+
+    Contoh: 'extension of KITAS' cocok dengan alias 'KITAS extension'.
+    Pasangan harus memiliki kata tindakan dan minimal satu istilah layanan lain,
+    sehingga kata umum 'extension' atau akronim 'KITAS' saja tidak cukup.
+    """
+    if not query or not target or CJK.search(target):
+        return False
+
+    q_tokens, t_tokens = query.split(), target.split()
+    q_actions = {_canonical_token(t) for t in q_tokens
+                 if _canonical_token(t) in _ACTION_CANONICAL}
+    t_actions = {_canonical_token(t) for t in t_tokens
+                 if _canonical_token(t) in _ACTION_CANONICAL}
+    if not (q_actions & t_actions):
+        return False
+
+    q_entities = {
+        _canonical_token(t) for t in q_tokens
+        if len(t) >= 3 and t not in _GENERIC_EXPLICIT_TOKENS
+        and _canonical_token(t) not in _ACTION_CANONICAL
+    }
+    t_entities = {
+        _canonical_token(t) for t in t_tokens
+        if len(t) >= 3 and t not in _GENERIC_EXPLICIT_TOKENS
+        and _canonical_token(t) not in _ACTION_CANONICAL
+    }
+    return bool(q_entities & t_entities)
 
 
 # ============================================================
@@ -89,6 +203,16 @@ class Catalog:
         self.patterns = patterns          # [(heading_id, teks_ternormalisasi)]
         self._ids_by_name = {normalize(n): i for i, n in headings.items()}
 
+        # Token index dipakai hanya untuk istilah unik/khusus. Token umum seperti
+        # KITAS yang muncul pada beberapa layanan tidak boleh mengunci satu heading.
+        self._token_heading_ids = {}
+        for hid, pattern in self.patterns:
+            if CJK.search(pattern):
+                continue
+            for token in set(pattern.split()):
+                canonical = _canonical_token(token)
+                self._token_heading_ids.setdefault(canonical, set()).add(str(hid))
+
     def heading_name(self, heading_id):
         return self.headings.get(str(heading_id)) if heading_id else None
 
@@ -100,6 +224,7 @@ class Catalog:
 
     @classmethod
     def load(cls, generation):
+        # Sumber katalog tetap collection ChromaDB aktif, bukan knowledge_index.json.
         data = heading_collection.get(include=["documents", "metadatas"])
         headings, subheadings, aliases = {}, {}, []
 
@@ -116,48 +241,123 @@ class Catalog:
                     "name": str(meta.get("subheading") or doc or "").strip(),
                     "heading_id": hid,
                 }
-            elif kind == "alias" and meta.get("alias_scope") == "heading" and hid:
-                aliases.append((hid, str(meta.get("alias") or "").strip()))
+            elif kind == "alias" and hid:
+                alias_scope = meta.get("alias_scope")
+                # Alias heading biasanya tidak memiliki subheading_id. Tetap
+                # dukung alias lama yang belum menyimpan alias_scope, tetapi
+                # jangan memasukkan alias subheading ke resolver heading.
+                is_heading_alias = (
+                    alias_scope == "heading"
+                    or (not alias_scope and not meta.get("subheading_id"))
+                )
+                if is_heading_alias:
+                    aliases.append((hid, str(meta.get("alias") or "").strip()))
 
-        # Nama yang boleh disebut pengguna: nama heading (dengan dan tanpa
-        # tanda kurung), singkatan di dalam kurung, dan alias tingkat heading.
+        # Gunakan nama heading lengkap, versi tanpa keterangan dalam kurung,
+        # dan alias heading. Akronim di dalam kurung TIDAK dijadikan pola mandiri:
+        # misalnya 'KITAS' sendiri ambigu antara pembuatan dan perpanjangan.
         names = []
         for hid, name in headings.items():
             names.append((hid, name))
-            names.append((hid, re.sub(r"\([^()]*\)", " ", name)))
-            names += [(hid, a) for a in re.findall(r"\(([^()]{2,15})\)", name)]
+            without_parentheses = re.sub(r"\([^()]*\)", " ", name)
+            if normalize(without_parentheses) != normalize(name):
+                names.append((hid, without_parentheses))
         names += aliases
 
-        patterns = sorted({(hid, normalize(text)) for hid, text in names
-                           if normalize(text)})
+        patterns = sorted({(str(hid), normalize(value)) for hid, value in names
+                           if normalize(value)})
         return cls(generation, headings, subheadings, patterns)
 
-    def find_all_explicit(self, texts):
-        """Semua heading yang disebut eksplisit, bukan hanya kecocokan terpanjang.
+    def _explicit_match_scores(self, texts):
+        """Skor kecocokan eksplisit per heading tanpa memaksa token ambigu.
 
-        Dipakai oleh retrieval multi-entity. find_explicit() tetap dipertahankan
-        dengan perilaku lama agar entity resolution spesifik tidak berubah.
+        Prioritas:
+          3 = nama/alias frasa lengkap (termasuk variasi bentuk kata terbatas)
+          2 = frasa tindakan parsial yang spesifik, mis. 'pembuatan KITAS'
+          1 = istilah teknis unik, mis. 'SKIM' atau 'Affidavit'
         """
-        best = {}
+        normalized_texts = [normalize(value) for value in texts or [] if normalize(value)]
+        scores = {}
+        matched_lengths = {}
+
         for hid, target in self.patterns:
-            if any(_contains(text, target) for text in texts):
-                best[hid] = max(best.get(hid, 0), len(target))
-        if not best:
+            phrase_hit = any(_contains_equivalent(query, target)
+                             for query in normalized_texts)
+            partial_length = 0
+            action_entity_hit = False
+            if not phrase_hit:
+                partial_length = max(
+                    (_partial_action_phrase_length(query, target)
+                     for query in normalized_texts),
+                    default=0,
+                )
+                action_entity_hit = any(
+                    _contains_action_entity_pair(query, target)
+                    for query in normalized_texts
+                )
+
+            if phrase_hit:
+                token_count = len(target.split())
+                score = (3, token_count, len(target))
+                matched_length = len(target)
+            elif partial_length:
+                score = (2, partial_length, partial_length)
+                matched_length = partial_length
+            elif action_entity_hit:
+                score = (2, 2, len(target))
+                matched_length = 2
+            else:
+                continue
+
+            hid = str(hid)
+            if score > scores.get(hid, (0, 0, 0)):
+                scores[hid] = score
+                matched_lengths[hid] = matched_length
+
+        # Fallback istilah satu kata hanya aktif bila token itu unik di seluruh
+        # katalog heading. Ini membuat 'SKIM' dan 'Affidavit' dikenali, tetapi
+        # tidak membiarkan 'KITAS' memilih heading pembuatan secara sembarang.
+        for query in normalized_texts:
+            if CJK.search(query):
+                continue
+            for token in query.split():
+                canonical = _canonical_token(token)
+                if len(canonical) < 3 or canonical in _GENERIC_EXPLICIT_TOKENS:
+                    continue
+                owners = self._token_heading_ids.get(canonical, set())
+                if len(owners) != 1:
+                    continue
+                hid = next(iter(owners))
+                score = (1, 1, len(canonical))
+                if score > scores.get(hid, (0, 0, 0)):
+                    scores[hid] = score
+                    matched_lengths[hid] = len(canonical)
+
+        return scores, matched_lengths
+
+    def find_all_explicit(self, texts):
+        """Semua heading yang disebut eksplisit; dipakai untuk multi-entity/hybrid.
+
+        Tidak mengubah kontrak pemanggil: seluruh entity yang benar-benar eksplisit
+        tetap dikembalikan. Istilah ambigu yang hanya cocok sebagai akronim umum
+        (mis. KITAS) tidak dihitung sebagai entity tunggal.
+        """
+        scores, lengths = self._explicit_match_scores(texts)
+        if not scores:
             return [], 0
-        longest = max(best.values())
-        ordered = sorted(best, key=lambda h: (-best[h], h))
+        ordered = sorted(scores, key=lambda hid: (tuple(-part for part in scores[hid]), hid))
+        longest = max(lengths.values(), default=0)
         return ordered, longest
 
     def find_explicit(self, texts):
-        """Heading dengan kecocokan terpanjang (paling spesifik) dan panjangnya."""
-        all_ids, longest = self.find_all_explicit(texts)
-        if not all_ids:
+        """Heading paling spesifik; kandidat seri tetap dikembalikan bersama."""
+        scores, lengths = self._explicit_match_scores(texts)
+        if not scores:
             return [], 0
-        best_lengths = {}
-        for hid, target in self.patterns:
-            if hid in all_ids and any(_contains(text, target) for text in texts):
-                best_lengths[hid] = max(best_lengths.get(hid, 0), len(target))
-        return sorted(h for h in all_ids if best_lengths.get(h, 0) == longest), longest
+        best_score = max(scores.values())
+        selected = sorted(hid for hid, score in scores.items() if score == best_score)
+        longest = max((lengths.get(hid, 0) for hid in selected), default=0)
+        return selected, longest
 
 
 # ============================================================

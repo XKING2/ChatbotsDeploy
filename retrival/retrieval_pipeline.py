@@ -16,8 +16,7 @@ ALIAS_TOP_K = 30
 SUBHEADING_TOP_K = 15
 CHUNK_TOP_K = 10
 
-HEADING_CHUNK_TOP_K = 10   # chunk berperingkat di dalam heading terpilih
-EXTRA_CHUNK_TOP_K = 2      # chunk tambahan di luar subheading terpilih
+HEADING_CHUNK_TOP_K = 10   # batas chunk scoped untuk heading terpilih
 MAX_RELEVANT_CHUNKS = 20   # batas konteks untuk LLM
 RUNNER_UP_RATIO = 0.8      # subheading kedua ikut jika skor RRF >= 80% juara
 
@@ -31,7 +30,9 @@ GLOBAL_SCAN_BATCH_SIZE = 500
 GLOBAL_LIST_MARKERS = (
     "apa saja", "sebutkan", "daftar", "seluruh", "semua", "masing masing",
     "all", "list", "every", "which services", "what services",
-    "有哪些", "全部", "所有", "すべて", "一覧", "какие услуги", "все услуги",
+    "有哪些", "全部", "所有", "すべて", "一覧", "どんなサービス",
+    "利用できるサービス", "サービス一覧", "какие услуги",
+    "какие иммиграционные услуги", "все услуги",
 )
 GLOBAL_CROSS_MARKERS = (
     "semua layanan", "seluruh layanan", "layanan apa saja", "apa saja layanan",
@@ -41,25 +42,157 @@ GLOBAL_CROSS_MARKERS = (
     "other services", "across services", "compare", "bandingkan",
     "perbedaan antara", "dibandingkan", "哪些服务", "他のサービス",
 )
+
+# Intent yang secara khusus meminta katalog layanan. Untuk intent ini, global
+# scan tetap dilakukan, tetapi hasilnya diringkas menjadi perwakilan tiap
+# heading layanan, bukan potongan SOP umum yang kebetulan mirip secara semantik.
+GLOBAL_SERVICE_LIST_MARKERS = (
+    "layanan yang tersedia", "layanan apa saja", "apa saja layanan",
+    "jenis layanan", "daftar layanan", "daftar pelayanan",
+    "jenis pelayanan", "pelayanan apa saja", "layanan di kantor imigrasi",
+    "layanan kantor imigrasi", "service available", "available services",
+    "services available", "services offered", "what services",
+    "list of services", "types of services", "哪些服务", "提供哪些服务",
+    "利用できるサービス", "どんなサービス", "какие услуги доступны",
+    "список услуг", "какие иммиграционные услуги", "иммиграционные услуги",
+    "какие услуги", "どんなサービス", "利用できるサービス",
+    "サービス一覧", "入国管理局のサービス", "移民局提供的服务",
+)
+
+# Nama heading ini merupakan kelompok FAQ tambahan, bukan satu jenis layanan.
+# Isinya masih dapat dicari oleh global retrieval biasa; hanya dikeluarkan dari
+# jawaban yang secara eksplisit meminta katalog layanan.
+SERVICE_LIST_EXCLUDED_HEADING_MARKERS = (
+    "informasi tambahan",
+)
+SERVICE_LIST_GROUP_HEADING_MARKERS = ("layanan", "service", "services")
+SERVICE_LIST_MULTI_OVERVIEW_MIN_SUBHEADINGS = 4
+MAX_SERVICE_OVERVIEW_SUBHEADINGS_FOR_MULTI_TOPIC_HEADING = 3
+
+SERVICE_OVERVIEW_SUBHEADING_MARKERS = (
+    "pengertian", "definisi", "apa itu", "what is", "definition", "meaning",
+    "untuk apa", "fungsi", "jenis layanan", "jenis visa", "jenis splp",
+    "produk pelayanan", "deskripsi layanan", "service description",
+    "maksud", "penjelasan",
+)
+
+SERVICE_LIST_GENERIC_SUBHEADING_MARKERS = (
+    "jaminan keamanan", "jaminan keselamatan", "jaminan pelayanan",
+    "jumlah pelaksana", "kompetensi pelaksana", "pengawasan internal",
+    "penanganan pengaduan", "sarana dan prasarana", "dasar hukum",
+    "jangka waktu pelayanan", "biaya", "tarif", "persyaratan",
+    "sistem mekanisme dan prosedur",
+)
 DOMAIN_MARKERS = (
     "layanan", "imigrasi", "keimigrasian", "visa", "paspor", "izin tinggal",
     "voa", "kitas", "kitap", "pnbp", "immigration", "passport", "visa",
     "stay permit", "residence permit", "签证", "护照", "居留", "ビザ",
-    "パスポート", "在留", "виза", "паспорт", "вид на жительство",
+    "パスポート", "在留", "入国管理", "виза", "паспорт",
+    "вид на жительство", "иммиграция", "иммиграционные услуги",
+    "移民", "移民局",
 )
 COST_MARKERS = (
-    "biaya", "tarif", "harga", "pembayaran", "pnbp", "ongkos",
+    "biaya", "biayanya", "tarif", "tarifnya", "harga", "harganya",
+    "pembayaran", "pnbp", "ongkos",
     "fee", "cost", "price", "charge", "payment", "料金", "費用",
     "费用", "价格", "стоимость", "цена", "оплата",
 )
 
-FACET_MARKERS = {
-    "biaya": ("biaya", "tarif", "harga", "pnbp", "fee", "cost", "price", "料金", "费用", "стоимость"),
-    "persyaratan": ("syarat", "persyaratan", "dokumen", "requirement", "document", "材料", "必要書類", "требования", "документы"),
-    "prosedur": ("prosedur", "proses", "alur", "langkah", "procedure", "process", "办理", "手続", "процедур", "порядок"),
-    "durasi": ("durasi", "lama", "waktu", "masa berlaku", "how long", "duration", "validity", "多久", "期間", "срок"),
-    "lokasi": ("lokasi", "alamat", "tempat", "where", "location", "address", "地点", "場所", "адрес"),
+# Marker untuk mengenali aspek yang BENAR-BENAR diminta pengguna.
+# Hindari kata "proses" sebagai marker prosedur karena frasa seperti
+# "berapa lama proses ..." menanyakan durasi, bukan langkah/prosedur.
+FACET_QUERY_MARKERS = {
+    "biaya": (
+        "biaya", "biayanya", "tarif", "tarifnya", "harga", "harganya",
+        "pnbp", "pembayaran", "ongkos",
+        "fee", "fees", "cost", "price", "charge", "payment",
+        "料金", "費用", "费用", "价格", "стоимость", "цена", "оплата",
+    ),
+    "persyaratan": (
+        "syarat", "syaratnya", "persyaratan", "persyaratannya",
+        "persyaratan dokumen",
+        "dokumen apa saja", "dokumen yang diperlukan", "dokumen wajib",
+        "berkas yang diperlukan", "requirement", "requirements",
+        "required documents", "what documents", "documents needed",
+        "what do i need", "材料", "必要書類", "需要什么材料",
+        "需要哪些材料", "требования", "какие документы",
+    ),
+    "prosedur": (
+        "prosedur", "prosedurnya", "alur", "langkah", "langkah langkah", "tahapan",
+        "bagaimana cara", "cara", "cara mengajukan", "cara membuat",
+        "cara memperpanjang", "bagaimana mengurus", "how to", "how do i",
+        "how can i", "how can i apply", "steps", "procedure",
+        "application procedure", "how is the process",
+        "手続", "办理流程", "как подать", "порядок оформления",
+    ),
+    "durasi": (
+        "durasi", "berapa lama", "lama", "jangka waktu", "waktu", "waktunya",
+        "waktu penyelesaian", "waktu proses", "berapa hari", "masa berlaku",
+        "how long", "when", "processing time", "duration", "time required", "validity",
+        "多久", "多长时间", "办理时间", "什么时候", "どのくらい", "いつ", "期間",
+        "срок", "сколько времени", "когда",
+    ),
+    "lokasi": (
+        "lokasi", "alamat", "tempat", "di mana", "dimana", "where",
+        "location", "address", "地点", "場所", "адрес", "где",
+    ),
 }
+
+# Marker evidence dalam isi chunk. Dibuat lebih ketat daripada query markers:
+# kata generik seperti "dokumen" atau "waktu" tidak cukup untuk menyatakan
+# bahwa sebuah chunk menjawab facet tertentu.
+FACET_SUBHEADING_MARKERS = {
+    "biaya": ("biaya", "tarif", "pnbp", "fee", "cost", "price", "料金", "費用", "费用", "стоимость"),
+    "persyaratan": ("persyaratan", "syarat", "requirements", "required documents", "必要書類", "требования"),
+    "prosedur": ("prosedur", "mekanisme", "alur", "procedure", "application steps", "手続", "办理流程", "процедур"),
+    "durasi": ("jangka waktu", "durasi", "waktu penyelesaian", "processing time", "duration", "期間", "срок"),
+    "lokasi": ("lokasi", "alamat", "tempat", "where to apply", "location", "address", "場所", "адрес"),
+}
+
+FACET_CONTENT_MARKERS = {
+    "biaya": (
+        "biaya", "tarif", "pnbp", "rp.", "rupiah", "idr", "fee", "cost",
+        "price", "payment", "料金", "費用", "费用", "стоимость",
+    ),
+    "persyaratan": (
+        "persyaratan", "syarat dokumen", "dokumen wajib", "dokumen yang harus",
+        "wajib melampirkan", "harus melampirkan", "harus menyertakan",
+        "requirements", "required documents", "must submit", "must provide",
+        "必要書類", "требования",
+    ),
+    "prosedur": (
+        "prosedur", "tahap", "langkah", "alur", "mengajukan permohonan",
+        "permohonan diajukan", "petugas melakukan", "procedure", "steps",
+        "application process", "手続", "办理流程", "процедур",
+    ),
+    "durasi": (
+        "jangka waktu", "waktu penyelesaian", "membutuhkan waktu",
+        "memerlukan waktu", "hari kerja", "hari kalender", "lama penyelesaian",
+        "processing time", "duration", "business days", "calendar days",
+        "需要多久", "期間", "срок",
+    ),
+    "lokasi": (
+        "beralamat", "berlokasi", "alamat kantor", "lokasi pengajuan",
+        "kantor imigrasi yang", "where to apply", "located at", "address",
+        "場所", "адрес",
+    ),
+}
+
+HYBRID_MAX_CONTEXTS_PER_FACET = 6
+HYBRID_MAX_TOTAL_CONTEXTS = 20
+HYBRID_MAX_CHUNKS_PER_SUBHEADING = 4
+HYBRID_CONTENT_FALLBACK_PER_SUBHEADING = 2
+HYBRID_MAX_CONTENT_SUPPORT_PER_FACET = 2
+HYBRID_CONTENT_SUPPORT_PER_SUBHEADING = 1
+MAX_SERVICE_OVERVIEW_CHUNKS_PER_HEADING = 3
+PRIMARY_SUBHEADING_MAX_CHUNKS = 8
+RUNNER_UP_MAX_CHUNKS = 2
+
+# Penyelamatan chunk: bukti chunk yang skornya hampir sama dengan chunk terbaik
+# di konteks boleh ikut walau berada di subheading/heading lain. Ini mengurangi
+# kasus "subheading/heading salah -> precision 0".
+RESCUE_MARGIN = 0.04       # selisih cosine maksimum terhadap chunk terbaik konteks
+RESCUE_MAX_CHUNKS = 3      # maksimum chunk tambahan
 
 # Angka harus mempunyai penanda mata uang/satuan atau konteks biaya di
 # sekitarnya. Ini mencegah nomor halaman, tahun, nomor formulir, dan durasi
@@ -219,18 +352,31 @@ class RetrievalPipeline:
         return semantic_search(embedding, self.heading_collection, where=where,
                                top_k=top_k, min_score=0.0)
 
+    @staticmethod
+    def _chunk_rank_key(item):
+        """Urutkan chunk berdasarkan cosine similarity tertinggi terlebih dahulu."""
+        score = item.get("score")
+        try:
+            score = float(score) if score is not None else -1.0
+        except (TypeError, ValueError):
+            score = -1.0
+        return (
+            -score,
+            RetrievalPipeline._order(item),
+            str(item.get("id") or ""),
+        )
+
     def _assemble(self, embedding, context, scoped_chunks, catalog):
-        """
-        Susun konteks LLM: seluruh chunk subheading terpilih (urut dokumen),
-        subheading pesaing yang skornya berdekatan, dan beberapa chunk
-        terbaik lain dalam heading.
+        """Pilih context relevan; jangan memasukkan semua chunk satu subheading.
+
+        Chunk subheading utama diambil berdasarkan skor cosine. Subheading
+        runner-up hanya ditambahkan jika skor RRF-nya cukup dekat. Tidak ada
+        lagi penambahan chunk acak dari sisa heading.
         """
         heading_id = context.get("heading_id")
         subheading_id = context.get("subheading_id")
-        scored = {c["id"]: c for c in scoped_chunks}
-
-        if not subheading_id:
-            return list(scoped_chunks)[:MAX_RELEVANT_CHUNKS]
+        scoped_chunks = list(scoped_chunks or [])
+        scored = {c["id"]: c for c in scoped_chunks if c.get("id")}
 
         def full(sid):
             items = []
@@ -238,38 +384,95 @@ class RetrievalPipeline:
                     embedding, heading_id, sid):
                 known = scored.get(rid)
                 if score is None and known:
-                    score = known["score"]
+                    score = known.get("score")
                 items.append(self._chunk_item(rid, doc, meta, score, catalog))
             return items
 
-        primary = full(subheading_id)
-        if len(primary) > MAX_RELEVANT_CHUNKS:
-            primary = sorted(primary, key=lambda c: -(c["score"] or -1))
-            primary = sorted(primary[:MAX_RELEVANT_CHUNKS], key=self._order)
+        # Jika subheading belum terpilih, gunakan Top-K scoped berdasarkan skor,
+        # bukan urutan dokumen/ID Chroma.
+        if not subheading_id:
+            return sorted(scoped_chunks, key=self._chunk_rank_key)[:HEADING_CHUNK_TOP_K]
 
-        selected, seen = list(primary), {c["id"] for c in primary}
+        primary = full(subheading_id)
+        if not primary:
+            primary = [
+                item for item in scoped_chunks
+                if str(item.get("subheading_id")) == str(subheading_id)
+            ]
+
+        primary = sorted(primary, key=self._chunk_rank_key)
+        selected = primary[:PRIMARY_SUBHEADING_MAX_CHUNKS]
+        seen = {item.get("id") for item in selected}
 
         candidates = context.get("subheading_candidates") or []
-        if len(candidates) > 1 and candidates[0]["rrf_score"] > 0:
+        if len(candidates) > 1 and candidates[0].get("rrf_score", 0) > 0:
             runner = candidates[1]
-            if runner["rrf_score"] >= RUNNER_UP_RATIO * candidates[0]["rrf_score"]:
-                extra = [c for c in scoped_chunks
-                         if c.get("subheading_id") == runner["subheading_id"]
-                         and c["id"] not in seen][:EXTRA_CHUNK_TOP_K]
-                selected += extra
-                seen.update(c["id"] for c in extra)
+            if runner.get("rrf_score", 0) >= RUNNER_UP_RATIO * candidates[0]["rrf_score"]:
+                runner_id = runner.get("subheading_id")
+                if runner_id and str(runner_id) != str(subheading_id):
+                    runner_chunks = full(runner_id)
+                    if not runner_chunks:
+                        runner_chunks = [
+                            item for item in scoped_chunks
+                            if str(item.get("subheading_id")) == str(runner_id)
+                        ]
+                    runner_chunks = sorted(runner_chunks, key=self._chunk_rank_key)
+                    runner_added = 0
+                    for item in runner_chunks:
+                        if item.get("id") not in seen:
+                            selected.append(item)
+                            seen.add(item.get("id"))
+                            runner_added += 1
+                        if runner_added >= RUNNER_UP_MAX_CHUNKS:
+                            break
 
-        extras = [c for c in scoped_chunks if c["id"] not in seen][:EXTRA_CHUNK_TOP_K]
-        return (selected + extras)[:MAX_RELEVANT_CHUNKS]
+        return sorted(selected, key=self._chunk_rank_key)[:MAX_RELEVANT_CHUNKS]
+
+    def _rescue(self, selected, *pools):
+        """Tambahkan chunk berskor dekat juara dari pool lain (heading/subheading lain)."""
+        selected = list(selected)
+        scores = [c.get("score") for c in selected if c.get("score") is not None]
+        seen = {c.get("id") for c in selected}
+        extras = []
+        for pool in pools:
+            for item in pool or []:
+                if item.get("id") not in seen and item.get("score") is not None:
+                    seen.add(item.get("id"))
+                    extras.append(item)
+        # Konteks kosong: ambil pool terbaik saja; selain itu patokan = skor terbaik konteks.
+        pivot = max(scores) if scores else max(
+            (c["score"] for c in extras), default=None)
+        if pivot is None:
+            return selected
+        extras = sorted((c for c in extras if c["score"] >= pivot - RESCUE_MARGIN),
+                        key=self._chunk_rank_key)[:RESCUE_MAX_CHUNKS]
+        for item in extras:
+            item = dict(item)
+            item["match_type"] = "rescue"
+            selected.append(item)
+        return sorted(selected, key=self._chunk_rank_key)[:MAX_RELEVANT_CHUNKS]
 
     # ---------------------------------------------------------
     # ADAPTIVE QUERY SCOPE / MULTI-RETRIEVAL
     # ---------------------------------------------------------
 
     @staticmethod
-    def _contains_marker(text, markers):
+    def _matches_marker(text, marker):
+        """Pencocokan frasa: batas kata untuk Latin, substring untuk CJK."""
         text = str(text or "").casefold()
-        return any(marker.casefold() in text for marker in markers)
+        marker = str(marker or "").casefold().strip()
+        if not text or not marker:
+            return False
+        if re.search(r"[\u3000-\u9fff\uf900-\ufaff\u3040-\u30ff]", marker):
+            return marker in text
+        pattern = r"(?<!\w)" + r"\s+".join(
+            re.escape(part) for part in marker.split()
+        ) + r"(?!\w)"
+        return re.search(pattern, text, flags=re.UNICODE) is not None
+
+    @classmethod
+    def _contains_marker(cls, text, markers):
+        return any(cls._matches_marker(text, marker) for marker in markers)
 
     @staticmethod
     def _amount_values(text, require_cost_context=True):
@@ -311,11 +514,13 @@ class RetrievalPipeline:
                 amounts = cls._amount_values(prior_text, require_cost_context=True)
         return amounts[0] if amounts else None
 
-    @staticmethod
-    def _extract_facets(question):
+    @classmethod
+    def _extract_facets(cls, question):
         text = str(question or "").casefold()
-        return [facet for facet, markers in FACET_MARKERS.items()
-                if any(marker.casefold() in text for marker in markers)]
+        return [
+            facet for facet, markers in FACET_QUERY_MARKERS.items()
+            if cls._contains_marker(text, markers)
+        ]
 
     def _query_scope(self, question, normalized, catalog, previous_question=None,
                      previous_context=None):
@@ -324,13 +529,21 @@ class RetrievalPipeline:
         explicit_ids = list(dict.fromkeys(str(h) for h in explicit_ids))
         amount = self._extract_amount_constraint(
             question, previous_question, previous_context)
-        facets = self._extract_facets(question)
+        facets = self._extract_facets(" ".join(texts))
 
         has_list_intent = self._contains_marker(question, GLOBAL_LIST_MARKERS)
         has_cross_intent = self._contains_marker(question, GLOBAL_CROSS_MARKERS)
         has_domain_term = self._contains_marker(question, DOMAIN_MARKERS)
         has_cost_term = self._contains_marker(question, COST_MARKERS)
+        service_list_intent = (
+            has_list_intent
+            and has_domain_term
+            and not facets
+            and self._contains_marker(question, GLOBAL_SERVICE_LIST_MARKERS)
+        )
 
+        # Pertahankan hirarki routing yang sudah ada:
+        # multi-entity > hybrid multi-facet > exact amount global > list global > specific.
         if len(explicit_ids) >= 2:
             scope = "multi_entity"
         elif len(explicit_ids) == 1 and len(facets) >= 2:
@@ -350,16 +563,168 @@ class RetrievalPipeline:
             "amount_constraint": amount,
             "required_facets": facets,
             "has_list_intent": has_list_intent,
+            "service_list_intent": service_list_intent,
         }
 
-    @staticmethod
-    def _facet_matches(item, facet):
-        markers = FACET_MARKERS.get(facet, (facet,))
-        text = " ".join((
-            str(item.get("subheading") or ""),
-            str(item.get("content") or ""),
-        )).casefold()
-        return any(marker.casefold() in text for marker in markers)
+    @classmethod
+    def _facet_match_source(cls, item, facet):
+        """Kembalikan sumber bukti facet: subheading, content, atau None.
+
+        Label subheading merupakan sinyal struktural yang lebih kuat daripada
+        kata yang kebetulan muncul di isi chunk. Content hanya menjadi fallback
+        ketika heading tersebut tidak menyediakan subheading untuk facet itu.
+        """
+        subheading = str(item.get("subheading") or "")
+        content = str(item.get("content") or "")
+        sub_markers = FACET_SUBHEADING_MARKERS.get(facet, (facet,))
+        content_markers = FACET_CONTENT_MARKERS.get(facet, (facet,))
+        if cls._contains_marker(subheading, sub_markers):
+            return "subheading"
+        if cls._contains_marker(content, content_markers):
+            return "content"
+        return None
+
+    @classmethod
+    def _facet_matches(cls, item, facet):
+        """Kompatibilitas boolean untuk pemeriksaan facet."""
+        return cls._facet_match_source(item, facet) is not None
+
+    @classmethod
+    def _facet_content_is_strong_support(cls, item, facet):
+        """Validasi tambahan untuk bukti isi di luar subheading utama.
+
+        Suplemen hanya ditambahkan bila isi chunk menyatakan fakta yang cukup
+        eksplisit. Untuk persyaratan, misalnya, frasa 'wajib melampirkan' lebih
+        kuat daripada sekadar kata 'dokumen'.
+        """
+        content = str(item.get("content") or "")
+        if facet == "persyaratan":
+            markers = (
+                "persyaratan utama", "syarat dokumen", "dokumen wajib",
+                "wajib melampirkan", "wajib dilampirkan",
+                "harus melampirkan", "harus menyertakan",
+                "required documents", "must submit", "must provide",
+                "must include", "necessary documents",
+            )
+            return cls._contains_marker(content, markers)
+        if facet == "biaya":
+            return bool(RetrievalPipeline._amount_values(
+                content, require_cost_context=True))
+        return False
+
+    @classmethod
+    def _service_overview_match(cls, item):
+        """Apakah subheading cukup representatif untuk menjelaskan suatu layanan."""
+        subheading = str(item.get("subheading") or "")
+        return cls._contains_marker(subheading, SERVICE_OVERVIEW_SUBHEADING_MARKERS)
+
+    @classmethod
+    def _generic_service_subheading(cls, item):
+        subheading = str(item.get("subheading") or "")
+        return cls._contains_marker(subheading, SERVICE_LIST_GENERIC_SUBHEADING_MARKERS)
+
+    def _select_service_overview(self, candidates):
+        """Pilih ringkasan representatif per heading untuk pertanyaan katalog.
+
+        Utamakan subheading definisi/jenis/fungsi/produk layanan. Heading yang
+        memang merupakan kelompok multi-topik (misalnya layanan WNA) boleh
+        menyumbang beberapa subheading teratas agar ragam layanannya tidak hilang.
+        """
+        grouped = defaultdict(list)
+        excluded_headings = []
+        for item in candidates:
+            heading = str(item.get("heading") or "")
+            if self._contains_marker(heading, SERVICE_LIST_EXCLUDED_HEADING_MARKERS):
+                excluded_headings.append(str(item.get("heading_id") or heading))
+                continue
+            grouped[str(item.get("heading_id") or "__unknown__")].append(item)
+
+        selected = []
+        selected_heading_ids = []
+        overview_subheadings = {}
+        for heading_id, group in grouped.items():
+            group = sorted(group, key=self._chunk_rank_key)
+            overview = [item for item in group if self._service_overview_match(item)]
+
+            if overview:
+                by_subheading = defaultdict(list)
+                for item in overview:
+                    sid = str(item.get("subheading_id") or "__unknown__")
+                    by_subheading[sid].append(item)
+                is_multi_topic_group = (
+                    len(by_subheading) >= SERVICE_LIST_MULTI_OVERVIEW_MIN_SUBHEADINGS
+                    and self._contains_marker(
+                        group[0].get("heading"), SERVICE_LIST_GROUP_HEADING_MARKERS)
+                )
+                if is_multi_topic_group:
+                    # Kelompok multi-topik membutuhkan lebih dari satu contoh
+                    # subheading definisi agar jenis layanan utamanya terwakili.
+                    ranked_subheadings = sorted(
+                        by_subheading.values(),
+                        key=lambda items: self._chunk_rank_key(
+                            sorted(items, key=self._chunk_rank_key)[0]),
+                    )
+                    chosen_subheadings = ranked_subheadings[
+                        :MAX_SERVICE_OVERVIEW_SUBHEADINGS_FOR_MULTI_TOPIC_HEADING
+                    ]
+                else:
+                    chosen_subheadings = [[overview[0]]]
+                source = "overview_subheading"
+            else:
+                informative = [item for item in group
+                               if not self._generic_service_subheading(item)]
+                if not informative:
+                    # Fallback terakhir menjaga recall jika struktur suatu
+                    # heading memang tidak mengikuti format SOP yang umum.
+                    informative = group
+                if not informative:
+                    continue
+                best = sorted(informative, key=self._chunk_rank_key)[0]
+                chosen_subheadings = [[best]]
+                source = "best_non_generic_subheading"
+
+            selected_names = []
+            heading_best_score = max(
+                (item.get("score") if item.get("score") is not None else -1.0)
+                for subheading_group in chosen_subheadings
+                for item in subheading_group
+            )
+            for subheading_rank, subheading_group in enumerate(chosen_subheadings):
+                best = sorted(subheading_group, key=self._chunk_rank_key)[0]
+                sid = str(best.get("subheading_id") or "")
+                same_subheading = [item for item in group
+                                   if sid and str(item.get("subheading_id") or "") == sid]
+                if same_subheading:
+                    same_subheading.sort(key=lambda item: (
+                        self._order(item), self._chunk_rank_key(item)))
+                    chosen = same_subheading[:MAX_SERVICE_OVERVIEW_CHUNKS_PER_HEADING]
+                else:
+                    chosen = [best]
+
+                for item in chosen:
+                    item = dict(item)
+                    item["match_type"] = "service_overview"
+                    item["overview_selection"] = source
+                    item["overview_heading_score"] = heading_best_score
+                    item["overview_subheading_rank"] = subheading_rank
+                    selected.append(item)
+                selected_names.append(best.get("subheading"))
+
+            selected_heading_ids.append(heading_id)
+            overview_subheadings[heading_id] = selected_names
+
+        selected.sort(key=self._chunk_rank_key)
+        return selected, {
+            "scan_complete": True,
+            "candidate_headings": len(grouped),
+            "selected_headings": len(selected_heading_ids),
+            "selected_heading_ids": selected_heading_ids,
+            "excluded_heading_ids": list(dict.fromkeys(excluded_headings)),
+            "overview_subheadings": overview_subheadings,
+            "selected_chunks": len(selected),
+            "match_set_complete": False,
+            "selection": "service_overview_per_heading",
+        }
 
     @staticmethod
     def _select_diverse_by_heading(items, per_heading=GLOBAL_PER_HEADING,
@@ -406,6 +771,15 @@ class RetrievalPipeline:
         else:
             candidates = all_items
 
+        # Pertanyaan katalog layanan membutuhkan satu ringkasan representatif
+        # per heading, bukan Top-K chunk berdasarkan kemiripan semata.
+        if (scope == "global" and scope_info.get("service_list_intent")
+                and amount is None):
+            selected, coverage = self._select_service_overview(candidates)
+            coverage["scanned_chunks"] = len(all_items)
+            coverage["matched_chunks"] = len(candidates)
+            return selected, coverage
+
         # Pada query hybrid, nominal hanya membatasi facet biaya. Facet lain
         # seperti persyaratan/prosedur tetap harus diambil dari heading yang sama.
         if amount is not None and not (scope == "hybrid" and facets):
@@ -435,35 +809,116 @@ class RetrievalPipeline:
             return selected, coverage
 
         if scope == "hybrid" and facets:
-            selected, seen = [], set()
-            # Ambil kandidat untuk setiap aspek (biaya, persyaratan, prosedur, dll.)
+            selected_by_id = {}
             missing_facets = []
+            facet_selected_counts = {}
+
+            # Ambil kandidat per aspek. Setiap facet dibatasi agar satu aspek
+            # yang memiliki banyak kecocokan lemah tidak membanjiri context.
+            facet_match_sources = {}
             for facet in facets:
                 if facet == "biaya" and amount is not None:
+                    # Bila nominal tertentu diminta, hanya chunk yang memuat
+                    # nominal itu yang boleh memenuhi facet biaya.
                     facet_items = [
-                        c for c in candidates
+                        (c, "exact_amount") for c in candidates
                         if amount in self._amount_values(
                             c.get("content", ""), require_cost_context=True)
                     ]
+                    facet_match_sources[facet] = "exact_amount"
                 else:
-                    facet_items = [c for c in candidates if self._facet_matches(c, facet)]
-                if not facet_items:
-                    missing_facets.append(facet)
-                facet_items.sort(key=lambda c: -(
-                    c.get("score") if c.get("score") is not None else -1.0))
-                per_subheading = defaultdict(int)
-                for item in facet_items:
+                    structural_items = [
+                        c for c in candidates
+                        if self._facet_match_source(c, facet) == "subheading"
+                    ]
+                    if structural_items:
+                        # Subheading adalah sumber utama. Tambahkan paling banyak
+                        # dua chunk pendukung yang menyatakan fakta facet secara
+                        # eksplisit, bukan semua chunk yang sekadar menyebut kata.
+                        facet_items = [(c, "subheading") for c in structural_items]
+                        structural_ids = {c.get("id") for c in structural_items}
+                        support_items = [
+                            c for c in candidates
+                            if c.get("id") not in structural_ids
+                            and self._facet_match_source(c, facet) == "content"
+                            and self._facet_content_is_strong_support(c, facet)
+                        ]
+                        support_items.sort(key=self._chunk_rank_key)
+                        facet_items.extend(
+                            (c, "content_support") for c in support_items
+                        )
+                        facet_match_sources[facet] = (
+                            "subheading+content_support" if support_items
+                            else "subheading"
+                        )
+                    else:
+                        fallback_items = [
+                            c for c in candidates
+                            if self._facet_match_source(c, facet) == "content"
+                        ]
+                        facet_items = [(c, "content_fallback") for c in fallback_items]
+                        facet_match_sources[facet] = "content_fallback"
+
+                facet_items.sort(
+                    key=lambda pair: self._chunk_rank_key(pair[0]))
+                primary_per_subheading = defaultdict(int)
+                fallback_per_subheading = defaultdict(int)
+                support_per_subheading = defaultdict(int)
+                support_count = 0
+                matched_for_facet = 0
+
+                for item, match_source in facet_items:
                     key = item.get("id")
                     sid = str(item.get("subheading_id") or "__unknown__")
-                    if key in seen or per_subheading[sid] >= HYBRID_PER_SUBHEADING:
-                        continue
-                    selected.append(item)
-                    seen.add(key)
-                    per_subheading[sid] += 1
-                    if len(selected) >= GLOBAL_MAX_RELEVANT_CHUNKS:
+
+                    if match_source == "subheading":
+                        if primary_per_subheading[sid] >= HYBRID_MAX_CHUNKS_PER_SUBHEADING:
+                            continue
+                        primary_per_subheading[sid] += 1
+                    elif match_source == "content_fallback":
+                        if fallback_per_subheading[sid] >= HYBRID_CONTENT_FALLBACK_PER_SUBHEADING:
+                            continue
+                        fallback_per_subheading[sid] += 1
+                    elif match_source == "content_support":
+                        if support_count >= HYBRID_MAX_CONTENT_SUPPORT_PER_FACET:
+                            continue
+                        if support_per_subheading[sid] >= HYBRID_CONTENT_SUPPORT_PER_SUBHEADING:
+                            continue
+                        support_count += 1
+                        support_per_subheading[sid] += 1
+
+                    if key in selected_by_id:
+                        existing_facets = selected_by_id[key].setdefault(
+                            "matched_facets", [])
+                        if facet not in existing_facets:
+                            existing_facets.append(facet)
+                        selected_by_id[key].setdefault(
+                            "facet_match_sources", {})[facet] = match_source
+                    else:
+                        if len(selected_by_id) >= HYBRID_MAX_TOTAL_CONTEXTS:
+                            break
+                        selected_item = dict(item)
+                        selected_item["matched_facets"] = [facet]
+                        selected_item["facet_match_sources"] = {facet: match_source}
+                        selected_by_id[key] = selected_item
+
+                    matched_for_facet += 1
+                    if matched_for_facet >= HYBRID_MAX_CONTEXTS_PER_FACET:
                         break
+
+                facet_selected_counts[facet] = min(
+                    matched_for_facet, HYBRID_MAX_CONTEXTS_PER_FACET)
+                if matched_for_facet == 0:
+                    missing_facets.append(facet)
+
+            selected = sorted(selected_by_id.values(), key=self._chunk_rank_key)
+            fallback_used = False
             if not selected:
+                # Fallback semantik tetap ada untuk ketahanan retrieval, tetapi
+                # hanya dipakai jika tidak satu pun facet menemukan bukti.
                 selected = self._select_diverse_by_heading(candidates)
+                fallback_used = bool(selected)
+
             coverage = {
                 "scan_complete": True,
                 "scanned_chunks": len(all_items),
@@ -472,10 +927,13 @@ class RetrievalPipeline:
                 "match_set_complete": False,
                 "required_facets": facets,
                 "missing_facets": missing_facets,
+                "facet_selected_counts": facet_selected_counts,
+                "facet_match_sources": facet_match_sources,
+                "fallback_used": fallback_used,
                 "constraint": {"amount_idr": amount} if amount is not None else None,
                 "selection": "facet_aware_hybrid_scan",
             }
-            return selected[:GLOBAL_MAX_RELEVANT_CHUNKS], coverage
+            return selected[:HYBRID_MAX_TOTAL_CONTEXTS], coverage
 
         selected = self._select_diverse_by_heading(candidates)
         coverage = {
@@ -626,6 +1084,9 @@ class RetrievalPipeline:
                 mark = clock()
                 relevant = self._assemble(
                     embedding, context, scoped_chunks(heading_id), catalog)
+                if not context.get("is_followup"):
+                    relevant = self._rescue(
+                        relevant, scoped_chunks(heading_id), chunk_results)
                 timings["collect_chunks"] = clock() - mark
         else:
             # Global / multi-entity / hybrid: tidak mengunci retrieval ke satu
@@ -680,10 +1141,26 @@ class RetrievalPipeline:
         else:
             status = "not_found"
 
-        ranked = sorted(
-            relevant,
-            key=lambda c: -(c["score"] if c.get("score") is not None else -1),
-        )
+        # Urutan relevant_chunks adalah urutan context yang akan dikonsumsi LLM
+        # dan collector evaluasi. Karena itu urutkan berdasarkan skor terbaik
+        # untuk semua mode, termasuk hybrid yang menggabungkan beberapa facet.
+        if (query_scope == "global" and coverage
+                and coverage.get("selection") == "service_overview_per_heading"):
+            # Kelompokkan chunk satu subheading agar bagian uraian yang terpecah
+            # tetap berurutan, sambil mempertahankan ranking antar-heading.
+            relevant = sorted(relevant, key=lambda item: (
+                -(item.get("overview_heading_score")
+                  if item.get("overview_heading_score") is not None else -1.0),
+                item.get("heading_id") or "",
+                item.get("overview_subheading_rank", 0),
+                self._order(item),
+                str(item.get("id") or ""),
+            ))
+        else:
+            relevant = sorted(relevant, key=self._chunk_rank_key)
+        if query_scope != "specific":
+            global_chunk_results = relevant
+        ranked = relevant
         raw_results = self._unique(
             heading_results, alias_results, subheading_results,
             chunk_results, global_chunk_results)
