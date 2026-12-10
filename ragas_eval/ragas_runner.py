@@ -40,11 +40,11 @@ STATE_FILE = Path(os.getenv("RAGAS_STATE_FILE", str(EXCEL_DIR / "ragas_rate_stat
 # Use the collector's JSONL output as the primary source. Excel is supported too.
 RETRIEVAL_INPUT_FILE = Path(os.getenv(
     "RAGAS_RETRIEVAL_INPUT_FILE",
-    str(EXCEL_DIR / "ragas_dataset_retrieved_validz.xlsx"),
+    str(EXCEL_DIR / "ragas_dataset_retrieved_validzIV.xlsx"),
 )).expanduser()
 RETRIEVAL_OUTPUT_FILE = Path(os.getenv(
     "RAGAS_RETRIEVAL_OUTPUT_FILE",
-    str(EXCEL_DIR / "Hasil_Evaluasi_Ragas_v4.xlsx"),
+    str(EXCEL_DIR / "Hasil_Evaluasi_Ragas_v6.xlsx"),
 )).expanduser()
 RETRIEVAL_SHEET_NAME = os.getenv("RAGAS_RETRIEVAL_SHEET", "Dataset Evaluasi")
 

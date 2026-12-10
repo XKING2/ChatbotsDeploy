@@ -1,3 +1,22 @@
+"""
+Evaluasi Generasi Chatbot Imigrasi - Faithfulness & Answer Relevance.
+LLM-as-a-judge: SATU model juri tetap (sama dengan ragas_runner), banyak pertanyaan per prompt.
+
+Jalankan:
+    python -m ragas_eval.evaluate_generation_ragas
+
+Cara kerja:
+- Model juri = base.JUDGE_MODEL (diatur lewat RAGAS_JUDGE_MODEL di .env), tidak berpindah model.
+  Hanya API key yang boleh dirotasi (RAGAS_JUDGE_KEY_ENVS), sehingga skor retrieval dan generasi
+  dinilai oleh juri yang sama dan bisa dibandingkan.
+- Satu request menilai sampai BATCH_SIZE jawaban. Untuk tiap jawaban, juri memecahnya menjadi klaim
+  atomik, lalu menilai tiap klaim: supported (didukung konteks) dan relevant (menjawab pertanyaan).
+    Faithfulness     = klaim didukung / total klaim
+    Answer Relevance = klaim relevan  / total klaim
+- Bila respons tidak lengkap, hanya baris yang gagal diulang dan ukuran batch berikutnya diperkecil.
+- Checkpoint disimpan setiap request. Jalankan ulang untuk melanjutkan.
+"""
+
 from __future__ import annotations
 
 import hashlib
@@ -9,33 +28,38 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
-from dotenv import load_dotenv
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
+
+
 
 try:
     from . import ragas_runner as base
 except ImportError:
     import ragas_runner as base
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-INPUT_FILE = PROJECT_ROOT / "data" / "Excel" / "ragas_40_dataset_generation.xlsx"
-OUTPUT_FILE = PROJECT_ROOT / "data" / "Excel" / "Hasil_40_Evaluasi_Generasi_RAGAS.xlsx"
+# ============================================================
+# KONFIGURASI
+# ============================================================
+
+EXCEL_DIR = base.EXCEL_DIR
+INPUT_FILE = Path(os.getenv("RAGAS_GENERATION_INPUT_FILE",
+                            str(EXCEL_DIR / "ragas_dataset_generation.xlsx"))).expanduser()
+OUTPUT_FILE = Path(os.getenv("RAGAS_GENERATION_OUTPUT_FILE",
+                             str(EXCEL_DIR / "Hasil_Evaluasi_Generasi_RAGAS.xlsx"))).expanduser()
 SHEET_NAME = "Dataset Generation"
 
-BATCH_SIZE = 10
-MAX_PROMPT_TOKENS = 40_000
-OUTPUT_TOKEN_RESERVE = 8_000
-MAX_ATTEMPTS_PER_ROW = 3
+BATCH_SIZE = int(os.getenv("RAGAS_GENERATION_BATCH_SIZE", "5"))              # jawaban per request (1-10)
+MAX_PROMPT_TOKENS = int(os.getenv("RAGAS_GENERATION_MAX_PROMPT_TOKENS", "40000"))
+OUTPUT_TOKEN_RESERVE = base.OUTPUT_TOKEN_RESERVE
+MAX_REQUEST_FAILURES_PER_ROW = base.MAX_REQUEST_FAILURES_PER_ROW
+MAX_INVALID_RESPONSE_RETRIES = base.MAX_INVALID_RESPONSE_RETRIES
 ONLY_SUCCESSFUL_GENERATION = True
 RESUME = True
+EXCEL_CELL_LIMIT = 32_000
 
-PROMPT_VERSION = "v3-multi-key-model-pool"
-
-MODEL_PRIORITY = [
-    "gemini-3.5-flash",
-    "gemini-3.6-flash",
-    "gemini-3.7-flash",
-]
-
+METRIC_VERSION = "generation-atomic-claims-v1"
+PROMPT_VERSION = "judge-faithfulness-answer-relevance-v4-single-model"
 
 
 # ============================================================
@@ -43,9 +67,10 @@ MODEL_PRIORITY = [
 # ============================================================
 
 def fingerprint(row: dict) -> str:
-    """Sidik jari input juri. Berubah bila jawaban, konteks, atau prompt berubah."""
+    """Sidik jari input juri. Berubah bila jawaban, konteks, prompt, atau model juri berubah."""
     payload = json.dumps(
-        [row["user_input"], row["response"], row["retrieved_contexts"], PROMPT_VERSION],
+        [row["user_input"], row["response"], row["retrieved_contexts"],
+         base.JUDGE_MODEL, METRIC_VERSION, PROMPT_VERSION],
         ensure_ascii=False,
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
@@ -215,7 +240,7 @@ def parse_judge_response(text: str, n_contexts: list[int]) -> dict[int, dict]:
 
 
 # ============================================================
-# RINGKASAN
+# RINGKASAN & OUTPUT
 # ============================================================
 
 def make_summary(results: pd.DataFrame) -> pd.DataFrame:
@@ -230,11 +255,6 @@ def make_summary(results: pd.DataFrame) -> pd.DataFrame:
         *[(f"Bahasa: {k}", g) for k, g in results.groupby("language", dropna=False)],
         *[(f"Topik: {k}", g) for k, g in results.groupby("topic", dropna=False)],
     ]
-    if "evaluator_model" in results.columns:
-        groups.extend(
-            (f"Model evaluator: {model}", group)
-            for model, group in results.groupby("evaluator_model", dropna=False)
-        )
     rows = []
     for label, group in groups:
         ok = group[group["status"].eq("success")]
@@ -248,6 +268,7 @@ def make_summary(results: pd.DataFrame) -> pd.DataFrame:
             "kelompok": label,
             "jumlah_data": len(group),
             "data_berhasil_dinilai": len(ok),
+            "gagal_dinilai": int(group["status"].astype(str).str.startswith("failed").sum()),
             "data_tanpa_klaim": len(ok) - len(with_claims),
             "faithfulness_persen": base.ratio_to_percentage(faith.mean()) if len(faith) else pd.NA,
             "answer_relevance_persen": base.ratio_to_percentage(relevance.mean()) if len(relevance) else pd.NA,
@@ -258,269 +279,242 @@ def make_summary(results: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-# ============================================================
-# BATCH & MAIN
-# ============================================================
+def write_results(output_path: Path, results: pd.DataFrame, invalid: pd.DataFrame) -> None:
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    with pd.ExcelWriter(output_path, engine="openpyxl") as writer:
+        results.to_excel(writer, sheet_name="RAGAS Results", index=False)
+        make_summary(results).to_excel(writer, sheet_name="RAGAS Summary", index=False)
+        if not invalid.empty:
+            invalid.to_excel(writer, sheet_name="Skipped Rows", index=False)
 
-def take_batch(pending: deque) -> list[dict]:
-    batch, tokens = [], 0
-    while pending and len(batch) < BATCH_SIZE:
-        row = pending[0]
-        cost = base.estimate_tokens(
-            row["user_input"] + row["response"] + "".join(row["retrieved_contexts"])
-        ) + 100
-        if batch and tokens + cost > MAX_PROMPT_TOKENS:
-            break
-        batch.append(pending.popleft())
-        tokens += cost
-    return batch
+        for ws in writer.book.worksheets:
+            ws.freeze_panes = "A2"
+            ws.auto_filter.ref = ws.dimensions
+            for cell in ws[1]:
+                cell.font = Font(bold=True, color="FFFFFF")
+                cell.fill = PatternFill("solid", fgColor="1F4E78")
+                cell.alignment = Alignment(wrap_text=True, vertical="center")
+            for idx in range(1, ws.max_column + 1):
+                header = str(ws.cell(1, idx).value or "")
+                if header in {"question", "response", "claims_detail"}:
+                    width = 60
+                elif "claims" in header:
+                    width = 40
+                else:
+                    width = min(max(len(header) + 3, 13), 34)
+                ws.column_dimensions[get_column_letter(idx)].width = width
+            for row in ws.iter_rows(min_row=2):
+                for cell in row:
+                    cell.alignment = Alignment(vertical="top", wrap_text=True)
 
 
-def load_previous(data: pd.DataFrame, allowed_models: set[str]) -> pd.DataFrame:
-    """Pakai hasil sukses yang inputnya sama dan modelnya masih ada di pool."""
+def _head(row: dict) -> dict:
+    return {
+        "row_id": row["row_id"], "question_id": row["question_id"],
+        "language": row["language"], "topic": row["topic"],
+        "question": row["user_input"][:EXCEL_CELL_LIMIT],
+        "response": row["response"][:EXCEL_CELL_LIMIT],
+        "retrieved_context_count": len(row["retrieved_contexts"]),
+        "input_fingerprint": fingerprint(row),
+    }
+
+
+def result_row(row: dict, values: dict, batch_no: int) -> dict:
+    return {
+        **_head(row), **values,
+        "faithfulness_persen": base.ratio_to_percentage(values["faithfulness"]),
+        "answer_relevance_persen": base.ratio_to_percentage(values["answer_relevance"]),
+        "batch": batch_no, "evaluator_model": base.JUDGE_MODEL,
+        "metric_version": METRIC_VERSION, "prompt_version": PROMPT_VERSION,
+        "status": "success",
+    }
+
+
+def failed_row(row: dict, status: str, batch_no: int) -> dict:
+    return {
+        **_head(row),
+        "faithfulness": pd.NA, "answer_relevance": pd.NA,
+        "faithfulness_persen": pd.NA, "answer_relevance_persen": pd.NA,
+        "batch": batch_no, "evaluator_model": base.JUDGE_MODEL,
+        "metric_version": METRIC_VERSION, "prompt_version": PROMPT_VERSION,
+        "status": status,
+    }
+
+
+def checkpoint(frames: list[pd.DataFrame], failed: dict, invalid: pd.DataFrame) -> None:
+    pieces = list(frames) + ([pd.DataFrame(list(failed.values()))] if failed else [])
+    if not pieces:
+        return
+    result = pd.concat(pieces, ignore_index=True)
+    result = result.drop_duplicates("row_id", keep="last").sort_values("row_id").reset_index(drop=True)
+    write_results(OUTPUT_FILE, result, invalid)
+
+
+def load_previous(data: pd.DataFrame) -> pd.DataFrame:
+    """Pakai hasil sukses yang inputnya, model juri, dan versi metriknya sama."""
     if not (RESUME and OUTPUT_FILE.exists()):
         return pd.DataFrame()
     try:
         old = pd.read_excel(OUTPUT_FILE, sheet_name="RAGAS Results", engine="openpyxl")
-    except Exception:
+    except Exception as exc:
+        print(f"[INFO] Hasil lama tidak dipakai untuk resume: {type(exc).__name__}: {exc}")
         return pd.DataFrame()
-    required = {"input_fingerprint", "status", "evaluator_model", "row_id"}
-    if not required.issubset(old.columns):
-        print("Hasil lama tidak memiliki kolom resume yang lengkap; seluruh data dinilai ulang.")
+    required = {"input_fingerprint", "status", "evaluator_model", "metric_version", "prompt_version", "row_id"}
+    if not required <= set(old.columns):
+        print("[INFO] Hasil lama tidak memiliki kolom resume lengkap; seluruh data dinilai ulang.")
         return pd.DataFrame()
 
     current = {r["row_id"]: fingerprint(r) for r in data.to_dict("records")}
     keep = (
         old["status"].eq("success")
-        & old["evaluator_model"].astype(str).isin(allowed_models)
+        & old["evaluator_model"].eq(base.JUDGE_MODEL)
+        & old["metric_version"].eq(METRIC_VERSION)
+        & old["prompt_version"].eq(PROMPT_VERSION)
         & old["row_id"].map(current).eq(old["input_fingerprint"])
     )
     stale = int(old["status"].eq("success").sum() - keep.sum())
     if stale:
-        print(f"{stale} hasil lama tidak berlaku (input/prompt/model berbeda); dinilai ulang.")
+        print(f"[INFO] {stale} hasil lama tidak berlaku (input/prompt/model berbeda); dinilai ulang.")
     return old[keep].copy()
 
 
-def discover_api_key_envs() -> list[str]:
-    """Deteksi GEMINI_API_KEY, GEMINI_API_KEY_1..N, dan GOOGLE_API_KEY."""
-    names = ["GEMINI_API_KEY"]
-    numbered = [
-        name for name in os.environ
-        if re.fullmatch(r"GEMINI_API_KEY_\d+", name)
-    ]
-    numbered.sort(key=lambda name: int(name.rsplit("_", 1)[1]))
-    names.extend(numbered)
-    names.append("GOOGLE_API_KEY")  # kompatibilitas dengan .env lama
+# ============================================================
+# MAIN
+# ============================================================
 
-    # Jaga urutan dan ambil hanya env yang benar-benar berisi key.
-    return list(dict.fromkeys(
-        name for name in names if os.getenv(name, "").strip()
-    ))
-
-
-def build_evaluator_pool(state):
-    """Buat kombinasi semua API key aktif x semua model prioritas; deduplikasi key yang sama."""
-    active_key_envs = discover_api_key_envs()
-    if not active_key_envs:
-        raise EnvironmentError(
-            "Tidak ada API key aktif. Isi GEMINI_API_KEY, GEMINI_API_KEY_1, "
-            "... GEMINI_API_KEY_5 di file .env."
-        )
-
-    configs = [
-        {"model": model, "key_env": key_env}
-        for model in MODEL_PRIORITY
-        for key_env in active_key_envs
-    ]
-
-    evaluators = []
-    seen = set()
-    for cfg in configs:
-        ev = base.Evaluator(cfg, state)
-        # Evaluator.name menggunakan fingerprint secret + model pada ragas_runner.
-        # Jika alias .env berisi API key yang sama, kombinasi itu cukup dibuat sekali.
-        if ev.name in seen:
-            continue
-        seen.add(ev.name)
-        if not ev.api_key:
-            ev.disabled = True
-        evaluators.append(ev)
-    return evaluators
-
-
-def choose_pool_evaluator(evaluators, tokens: int, key_cursor: dict[str, int]):
-    """Pilih model sesuai prioritas dan rotasikan key untuk model yang sama.
-
-    Model selanjutnya hanya digunakan ketika tidak ada key yang dapat dipakai pada
-    model dengan prioritas lebih tinggi (kuota habis, key invalid, atau menunggu lama).
-    """
-    best_waiting = None
-
-    for model in MODEL_PRIORITY:
-        model_pool = [ev for ev in evaluators if ev.model == model]
-        if not model_pool:
-            continue
-
-        start = key_cursor.get(model, 0) % len(model_pool)
-        ordered = model_pool[start:] + model_pool[:start]
-        available = [ev for ev in ordered if ev.usable(tokens)]
-        if not available:
-            continue
-
-        # Coba key berikutnya dalam rotasi yang tidak sedang terkena rate limit lama.
-        for ev in available:
-            wait = ev.wait_needed(tokens)
-            if wait <= getattr(base, "MAX_WAIT_SECONDS", 90):
-                selected_index = model_pool.index(ev)
-                key_cursor[model] = (selected_index + 1) % len(model_pool)
-                return ev, wait
-            if best_waiting is None or wait < best_waiting[1]:
-                best_waiting = (ev, wait)
-
-    # Jika semua kandidat hanya sedang menunggu sementara, tunggu kandidat tercepat.
-    if best_waiting is not None:
-        ev, wait = best_waiting
-        model_pool = [item for item in evaluators if item.model == ev.model]
-        if model_pool:
-            key_cursor[ev.model] = (model_pool.index(ev) + 1) % len(model_pool)
-        return ev, wait
-
-    return None, 0.0
+def take_batch(pending: deque, limit: int) -> list[dict]:
+    """Ambil baris hingga `limit` atau sampai perkiraan token prompt melewati batas."""
+    batch: list[dict] = []
+    while pending and len(batch) < limit:
+        candidate = pending[0]
+        cost = base.estimate_tokens(build_judge_prompt(batch + [candidate])) + OUTPUT_TOKEN_RESERVE
+        if batch and cost > MAX_PROMPT_TOKENS:
+            break
+        batch.append(pending.popleft())
+    return batch
 
 
 def main() -> None:
-    load_dotenv(override=False)
+    if not base.JUDGE_MODEL:
+        raise ValueError("RAGAS_JUDGE_MODEL tidak boleh kosong.")
+    if not base.JUDGE_KEY_ENVS:
+        raise ValueError("RAGAS_JUDGE_KEY_ENVS tidak berisi nama environment variable.")
+    if not 1 <= BATCH_SIZE <= 10:
+        raise ValueError("RAGAS_GENERATION_BATCH_SIZE harus antara 1 dan 10.")
+    plural = {x.strip() for x in os.getenv("RAGAS_JUDGE_MODELS", "").split(",") if x.strip()}
+    if len(plural) > 1:
+        raise ValueError("Beberapa RAGAS_JUDGE_MODELS ditemukan. Pakai satu RAGAS_JUDGE_MODEL saja.")
+
+    print("=" * 76)
+    print("RAGAS-STYLE GENERATION EVALUATION | FAITHFULNESS & ANSWER RELEVANCE")
+    print("=" * 76)
+    print(f"Input              : {INPUT_FILE}")
+    print(f"Output             : {OUTPUT_FILE}")
+    print(f"Judge model        : {base.JUDGE_MODEL} (tetap untuk seluruh run)")
+    print(f"Batch size         : {BATCH_SIZE}")
+    print(f"API key envs       : {', '.join(base.JUDGE_KEY_ENVS)}")
+
     data, invalid = load_generation_dataset(INPUT_FILE)
     state = base.RateState(base.STATE_FILE)
-    evaluators = build_evaluator_pool(state)
+    evaluators = base.build_evaluators(state)
+    if not evaluators:
+        raise EnvironmentError("Tidak ada API key aktif dari RAGAS_JUDGE_KEY_ENVS.")
+    print("Status API keys:")
+    for ev in evaluators:
+        print(f"  {ev.key_env} [{ev.fingerprint}] -> {ev.status_text()}")
 
-    print("\nPool evaluator aktif:")
-    base.print_evaluator_status(evaluators)
-    if not any(not ev.disabled for ev in evaluators):
-        raise EnvironmentError("Tidak ada API key Gemini yang bisa digunakan.")
-
-    allowed_models = set(MODEL_PRIORITY)
-    previous = load_previous(data, allowed_models)
-    done_ids = set(previous["row_id"]) if not previous.empty else set()
-    pending = deque(r for r in data.to_dict("records") if r["row_id"] not in done_ids)
+    previous = load_previous(data)
+    done = set(previous["row_id"]) if not previous.empty else set()
+    pending = deque(r for r in data.to_dict("records") if r["row_id"] not in done)
     frames = [previous] if not previous.empty else []
-    attempts: dict[Any, int] = {}
-    failed_rows: dict[Any, dict] = {}
-    call_no = 0
-    key_cursor = {model: 0 for model in MODEL_PRIORITY}
-
-    calls_needed = -(-len(pending) // BATCH_SIZE)
-    active_key_count = len({ev.name.split(":", 1)[0] for ev in evaluators})
-    print(
-        f"Sudah selesai: {len(done_ids)} | Akan dievaluasi: {len(pending)} "
-        f"| estimasi request minimal: {calls_needed} "
-        f"| API key unik terdeteksi: {active_key_count} "
-        f"| model: {', '.join(MODEL_PRIORITY)}"
-    )
-    print(
-        "Catatan kuota: beberapa API key dari Google Cloud project yang sama "
-        "dapat berbagi kuota project; rotasi key tidak otomatis menambah kuota."
-    )
-
-    def checkpoint():
-        parts = frames + ([pd.DataFrame(list(failed_rows.values()))] if failed_rows else [])
-        if parts:
-            result = pd.concat(parts, ignore_index=True)
-            result = result.sort_values("row_id").drop_duplicates("row_id", keep="last")
-            base.write_results(OUTPUT_FILE, result, invalid, make_summary(result))
+    failed: dict[Any, dict] = {}
+    invalid_retries: dict[Any, int] = {}
+    request_failures: dict[Any, int] = {}
+    batch_limit, batch_no = BATCH_SIZE, 0
+    print(f"Sudah selesai: {len(done)} | Antrian: {len(pending)} "
+          f"| estimasi request minimal: {-(-len(pending) // BATCH_SIZE)}")
 
     while pending:
-        batch = take_batch(pending)
+        batch = take_batch(pending, batch_limit)
         prompt = build_judge_prompt(batch)
         tokens = base.estimate_tokens(prompt) + OUTPUT_TOKEN_RESERVE
-        ev, wait = choose_pool_evaluator(evaluators, tokens, key_cursor)
-        if ev is None:
-            pending.extendleft(reversed(batch))
-            print("Kuota/model evaluator tidak tersedia. Proses dihentikan sementara.")
-            break
-        if wait > 0:
-            base._sleep(wait)
-
-        call_no += 1
-        print(f"[Batch {call_no}] {ev.model} | {ev.key_env} | {len(batch)} data")
-        try:
-            ev.record(tokens)
-            response_text = base.call_llm(ev, prompt)
-            ev.errors = 0
-            ev.count_daily()
-        except Exception as error:
-            reason = base.handle_error(ev, error)
-            print(f"Gagal memanggil {ev.model}: {reason}")
-            if "kuota harian habis" in reason.lower():
-                print(f"[FAILOVER] {ev.model} ditandai habis; batch akan dicoba ke model cadangan.")
-            pending.extendleft(reversed(batch))
-
-            # Jika semua model telah habis/dinonaktifkan, simpan progres lalu berhenti.
-            if not any(candidate.usable(1) for candidate in evaluators):
-                print("[STOP] Semua model cadangan tidak tersedia atau kuotanya habis.")
-                break
+        if tokens > MAX_PROMPT_TOKENS and len(batch) == 1:
+            row = batch[0]
+            failed[row["row_id"]] = failed_row(row, "failed: prompt_too_large", batch_no)
+            checkpoint(frames, failed, invalid)
+            print(f"[GAGAL] {row['question_id']} prompt melebihi batas token konfigurasi.")
             continue
 
-        parsed = parse_judge_response(response_text, [len(r["retrieved_contexts"]) for r in batch])
+        ev, wait = base.choose_evaluator(evaluators, tokens, state)
+        if ev is None:
+            pending.extendleft(reversed(batch))
+            print("[STOP] Tidak ada API key dengan kuota/token yang cukup. Checkpoint disimpan.")
+            break
+        if wait > 0:
+            print(f"Menunggu {wait:.1f}s sebelum request berikutnya.")
+            base._sleep(wait)
+
+        batch_no += 1
+        ids = ", ".join(str(r["question_id"]) for r in batch)
+        print(f"\n[BATCH {batch_no}] {len(batch)} item | model={base.JUDGE_MODEL} | key={ev.key_env} [{ev.fingerprint}]")
+        print(f"  Pertanyaan: {ids}")
+
+        try:
+            raw = base.call_llm_with_retry(ev, prompt, tokens)
+            ev.errors = 0
+        except Exception as error:
+            print(f"  Gagal: {base.handle_error(ev, error)} | {type(error).__name__}")
+            for row in batch:
+                rid = row["row_id"]
+                request_failures[rid] = request_failures.get(rid, 0) + 1
+                if request_failures[rid] >= MAX_REQUEST_FAILURES_PER_ROW:
+                    failed[rid] = failed_row(row, f"failed: request_error_after_{request_failures[rid]}_attempts", batch_no)
+                else:
+                    pending.append(row)
+            checkpoint(frames, failed, invalid)
+            continue
+
+        parsed = parse_judge_response(raw, [len(r["retrieved_contexts"]) for r in batch])
         if len(parsed) < len(batch):
             debug_path = OUTPUT_FILE.with_name("generation_raw_response_debug.txt")
             debug_path.write_text(
-                f"model={ev.model}\nfinish_reason={base.LAST_CALL.get('finish_reason')}\n"
-                f"parsed={len(parsed)}/{len(batch)}\n\n{response_text}", encoding="utf-8")
-            print(f"Respons juri tidak lengkap ({len(parsed)}/{len(batch)}). Disimpan: {debug_path}")
+                f"model={base.JUDGE_MODEL}\nfinish_reason={base.LAST_CALL.get('finish_reason')}\n"
+                f"parsed={len(parsed)}/{len(batch)}\n\n{raw}", encoding="utf-8")
+            print(f"  Respons juri tidak lengkap ({len(parsed)}/{len(batch)}). Disimpan: {debug_path}")
 
-        ok_rows, retry = [], []
+        ok_rows = []
         for local_id, row in enumerate(batch, start=1):
-            head = {
-                "row_id": row["row_id"], "question_id": row["question_id"],
-                "language": row["language"], "topic": row["topic"],
-                "input_fingerprint": fingerprint(row),
-            }
             if local_id in parsed:
-                item = parsed[local_id]
-                ok_rows.append({
-                    **head, **item,
-                    "faithfulness_persen": base.ratio_to_percentage(item["faithfulness"]),
-                    "answer_relevance_persen": base.ratio_to_percentage(item["answer_relevance"]),
-                    "batch": call_no, "evaluator_model": ev.model,
-                    "evaluator_key_env": ev.key_env, "status": "success",
-                })
-                failed_rows.pop(row["row_id"], None)
+                ok_rows.append(result_row(row, parsed[local_id], batch_no))
+                failed.pop(row["row_id"], None)
+                continue
+            rid = row["row_id"]
+            invalid_retries[rid] = invalid_retries.get(rid, 0) + 1
+            if invalid_retries[rid] < MAX_INVALID_RESPONSE_RETRIES:
+                pending.append(row)
             else:
-                attempts[row["row_id"]] = attempts.get(row["row_id"], 0) + 1
-                if attempts[row["row_id"]] < MAX_ATTEMPTS_PER_ROW:
-                    retry.append(row)
-                else:
-                    failed_rows[row["row_id"]] = {
-                        **head, "faithfulness": pd.NA, "answer_relevance": pd.NA,
-                        "faithfulness_persen": pd.NA, "answer_relevance_persen": pd.NA,
-                        "batch": call_no, "evaluator_model": ev.model,
-                        "evaluator_key_env": ev.key_env,
-                        "status": "failed: respons juri tidak valid",
-                    }
+                failed[rid] = failed_row(row, "failed: invalid_or_incomplete_judge_json", batch_no)
+
         if ok_rows:
             frames.append(pd.DataFrame(ok_rows))
-        pending.extendleft(reversed(retry))
-        checkpoint()
-        print(f"Berhasil {len(ok_rows)}/{len(batch)} | diulang {len(retry)}")
+        if not parsed and len(batch) > 1:
+            # Perkecil hanya batch berikutnya; baris valid yang sudah tersimpan tetap aman.
+            batch_limit = max(1, len(batch) // 2)
+            print(f"  Batch size berikutnya diturunkan menjadi {batch_limit}.")
+        checkpoint(frames, failed, invalid)
+        print(f"[SELESAI BATCH {batch_no}] berhasil {len(ok_rows)}/{len(batch)}")
 
-    checkpoint()
-    final = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+    checkpoint(frames, failed, invalid)
+    final = pd.concat(frames, ignore_index=True).drop_duplicates("row_id", keep="last") if frames else pd.DataFrame()
+    print("\n" + "=" * 76 + "\nEVALUASI SELESAI / DIHENTIKAN\n" + "=" * 76)
     if not final.empty:
-        final = final.drop_duplicates("row_id", keep="last")
-        summaries = make_summary(final)
-        summary = summaries.iloc[0]
-        print(f"\nFaithfulness gabungan: {summary['faithfulness_persen']:.2f}% "
-              f"(per klaim {summary['faithfulness_per_klaim_persen']:.2f}%)")
-        print(f"Answer Relevance gabungan: {summary['answer_relevance_persen']:.2f}% "
-              f"(per klaim {summary['answer_relevance_per_klaim_persen']:.2f}%)")
-        print(f"Jawaban tanpa klaim (tidak masuk rata-rata): {int(summary['data_tanpa_klaim'])}")
-        model_rows = summaries[summaries["kelompok"].astype(str).str.startswith("Model evaluator:")]
-        if not model_rows.empty:
-            print("\nRingkasan per model evaluator:")
-            print(model_rows[["kelompok", "jumlah_data", "faithfulness_persen", "answer_relevance_persen"]].to_string(index=False))
-    print(f"Output: {OUTPUT_FILE}")
-    print(f"Berhasil: {len(final)} | Gagal: {len(failed_rows)} | Belum diproses: {len(pending)}")
+        s = make_summary(final).iloc[0]
+        print(f"Faithfulness gabungan      : {s['faithfulness_persen']:.2f}% (per klaim {s['faithfulness_per_klaim_persen']:.2f}%)")
+        print(f"Answer Relevance gabungan  : {s['answer_relevance_persen']:.2f}% (per klaim {s['answer_relevance_per_klaim_persen']:.2f}%)")
+        print(f"Jawaban tanpa klaim (tidak masuk rata-rata): {int(s['data_tanpa_klaim'])}")
+    print(f"Output  : {OUTPUT_FILE}")
+    print(f"State   : {base.STATE_FILE}")
+    print(f"Berhasil: {len(final)} | Gagal: {len(failed)} | Tersisa: {len(pending)}")
 
 
 if __name__ == "__main__":

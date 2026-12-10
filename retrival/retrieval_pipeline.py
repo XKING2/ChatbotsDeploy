@@ -1,3 +1,4 @@
+import os
 import re
 import time
 from collections import defaultdict
@@ -194,6 +195,23 @@ RUNNER_UP_MAX_CHUNKS = 2
 RESCUE_MARGIN = 0.04       # selisih cosine maksimum terhadap chunk terbaik konteks
 RESCUE_MAX_CHUNKS = 3      # maksimum chunk tambahan
 
+# URUTAN KONTEKS (rerank). Context Precision (average precision) menghukum chunk tidak relevan
+# yang berada DI DEPAN chunk relevan, sedangkan cosine antar-chunk sangat rapat. Maka urutan akhir
+# memakai skor cosine + bonus kecocokan kata kunci (hanya untuk pertanyaan beraksara Latin).
+RERANK_LEXICAL_WEIGHT = 0.1   # 0 = nonaktif; bobot bonus kata kunci terhadap skor cosine
+RERANK_MIN_QUERY_TERMS = 2    # pertanyaan dengan kata kunci lebih sedikit tidak diberi bonus
+# Rerank LLM opsional (+1 request LLM per pertanyaan). Aktifkan: RETRIEVAL_LLM_RERANK=1 di .env.
+LLM_RERANK_ENABLED = os.getenv("RETRIEVAL_LLM_RERANK", "0").strip().lower() in {"1", "true", "yes"}
+LLM_RERANK_TOP_N = int(os.getenv("RETRIEVAL_LLM_RERANK_TOP_N", "8"))
+
+_QUERY_STOPWORDS = frozenset(
+    "apa yang dan di ke dari untuk dengan dalam pada adalah itu ini atau berapa kapan siapa bagaimana "
+    "saja menurut sop dimaksud apakah dapat harus bisa oleh akan sudah telah ada tidak kepada serta "
+    "the of is are a an to in for what how when which who does do can must should with and or by "
+    "from on at as be it its this that per sop".split()
+)
+_LATIN_TERM = re.compile(r"[a-z0-9]{3,}")
+
 # Angka harus mempunyai penanda mata uang/satuan atau konteks biaya di
 # sekitarnya. Ini mencegah nomor halaman, tahun, nomor formulir, dan durasi
 # otomatis dianggap sebagai nominal biaya.
@@ -248,7 +266,8 @@ def _parse_number_token(value, unit=None):
 
 class RetrievalPipeline:
 
-    def __init__(self, context_engine=None, chunk_retrieval=None):
+    def __init__(self, context_engine=None, chunk_retrieval=None, rerank_generate=None):
+        self._rerank_generate = rerank_generate   # fungsi generate(prompt)->str untuk rerank LLM
         self.context_engine = context_engine or ContextUnderstanding()
         self.chunk_retrieval = chunk_retrieval or ChunkRetrieval()
         self.heading_collection = heading_collection
@@ -427,6 +446,52 @@ class RetrievalPipeline:
                             break
 
         return sorted(selected, key=self._chunk_rank_key)[:MAX_RELEVANT_CHUNKS]
+
+    @staticmethod
+    def _query_terms(*texts):
+        """Kata kunci pertanyaan beraksara Latin (tanpa kata umum). Kosong bila bukan Latin."""
+        terms = set()
+        for text in texts:
+            terms.update(t for t in _LATIN_TERM.findall(str(text or "").casefold())
+                         if t not in _QUERY_STOPWORDS)
+        return terms
+
+    def _rerank(self, question, normalized, items):
+        """Urutkan ulang konteks: cosine + bonus kata kunci. Skor cosine asli tidak diubah."""
+        items = list(items)
+        terms = self._query_terms(question, normalized)
+        if (RERANK_LEXICAL_WEIGHT <= 0 or len(items) < 2
+                or len(terms) < RERANK_MIN_QUERY_TERMS):
+            return items
+
+        def fused(item):
+            base = item.get("score")
+            base = float(base) if base is not None else -1.0
+            words = set(_LATIN_TERM.findall(str(item.get("content") or "").casefold()))
+            bonus = RERANK_LEXICAL_WEIGHT * len(terms & words) / len(terms)
+            return base + bonus
+
+        scored = [(fused(item), item) for item in items]
+        scored.sort(key=lambda pair: (-pair[0], self._chunk_rank_key(pair[1])))
+        out = []
+        for value, item in scored:
+            item = dict(item)
+            item["rerank_score"] = round(value, 6)
+            out.append(item)
+        return out
+
+    def _llm_rerank(self, question, items, search_errors):
+        if not LLM_RERANK_ENABLED or len(items) < 2:
+            return items
+        try:
+            if self._rerank_generate is None:
+                from LLM.generator import generate_answer
+                self._rerank_generate = generate_answer
+            from retrival.Llm_reranker import llm_rerank
+            return llm_rerank(question, items, self._rerank_generate, LLM_RERANK_TOP_N)
+        except Exception as exc:  # rerank tidak boleh menggagalkan retrieval
+            search_errors.append(f"llm_rerank: {type(exc).__name__}: {exc}")
+            return items
 
     def _rescue(self, selected, *pools):
         """Tambahkan chunk berskor dekat juara dari pool lain (heading/subheading lain)."""
@@ -1158,6 +1223,12 @@ class RetrievalPipeline:
             ))
         else:
             relevant = sorted(relevant, key=self._chunk_rank_key)
+            if query_scope == "specific":
+                # Urutan akhir konteks: cosine + kata kunci, lalu (opsional) rerank LLM.
+                mark = clock()
+                relevant = self._rerank(question, normalized, relevant)
+                relevant = self._llm_rerank(question, relevant, search_errors)
+                timings["rerank"] = clock() - mark
         if query_scope != "specific":
             global_chunk_results = relevant
         ranked = relevant

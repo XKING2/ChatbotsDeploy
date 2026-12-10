@@ -37,9 +37,9 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 EXCEL_DIR = PROJECT_ROOT / "data" / "Excel"
-INPUT_FILE = Path(os.getenv("RAGAS_SOURCE_DATASET", str(EXCEL_DIR / "Dataset_Ragas_Validz.xlsx"))).expanduser()
-OUTPUT_FILE = Path(os.getenv("RAGAS_RETRIEVAL_OUTPUT_XLSX", str(EXCEL_DIR / "ragas_dataset_retrieved_validz.xlsx"))).expanduser()
-JSONL_FILE = Path(os.getenv("RAGAS_RETRIEVAL_OUTPUT_JSONL", str(EXCEL_DIR / "ragas_dataset_retrieved_validz.jsonl"))).expanduser()
+INPUT_FILE = Path(os.getenv("RAGAS_SOURCE_DATASET", str(EXCEL_DIR / "Datasets_Ragas_multi.xlsx"))).expanduser()
+OUTPUT_FILE = Path(os.getenv("RAGAS_RETRIEVAL_OUTPUT_XLSX", str(EXCEL_DIR / "ragas_dataset_retrieved_validzIV.xlsx"))).expanduser()
+JSONL_FILE = Path(os.getenv("RAGAS_RETRIEVAL_OUTPUT_JSONL", str(EXCEL_DIR / "ragas_dataset_retrieved_validzIV.jsonl"))).expanduser()
 CHECKPOINT_FILE = Path(os.getenv("RAGAS_RETRIEVAL_CHECKPOINT", str(EXCEL_DIR / "ragas_dataset_retrieval_checkpoint_v3.xlsx"))).expanduser()
 
 INPUT_SHEETS = {
