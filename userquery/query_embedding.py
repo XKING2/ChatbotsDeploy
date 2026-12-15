@@ -14,11 +14,6 @@ QUERY_TASK_PREFIX = "task: question answering | query:"
 # ============================================================
 
 def preprocess_query(query: str) -> str:
-    """
-    Melakukan normalisasi query sebelum embedding.
-    Bahasa asli pengguna tetap dipertahankan.
-    """
-
     return normalize_query(query)
 
 
@@ -27,16 +22,7 @@ def preprocess_query(query: str) -> str:
 # ============================================================
 
 def create_query_embedding(query: str):
-    """
-    Membuat embedding untuk pertanyaan pengguna.
 
-    Menggunakan format query Gemini Embedding 2:
-    task: question answering | query: {query}
-
-    Return:
-        list[float] : jika berhasil
-        None        : jika query kosong atau embedding gagal
-    """
 
     normalized_query = preprocess_query(query)
 

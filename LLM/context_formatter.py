@@ -60,7 +60,13 @@ def _result_metadata(retrieval_result, context_meta, query_scope):
     }
 
     if scope_info:
-        payload["scope_info"] = scope_info
+        # Whitelist: plan lengkap dari pipeline (ranking heading, ambang, katalog) hanya
+        # menambah token dan bukan bukti faktual untuk LLM.
+        payload["scope_info"] = {
+            key: scope_info[key]
+            for key in ("query_scope", "resolution_reason", "required_facets", "explicit_heading_ids")
+            if scope_info.get(key) not in (None, "", [])
+        }
     if coverage is not None:
         payload["coverage"] = coverage
         if isinstance(coverage, dict) and "match_set_complete" in coverage:
@@ -137,10 +143,14 @@ def format_context(retrieval_result):
         # route. Global/multi-entity results intentionally have no single
         # resolved heading and must never be collapsed to one heading here.
         resolved_heading_id = context_meta.get("heading_id")
+        # Chunk "global_rescue" sengaja berasal dari heading lain (mis. FAQ) karena jawabannya
+        # sering di sana; jangan dibuang di sini, hanya chunk non-rescue yang difilter.
         if query_scope == "specific" and resolved_heading_id:
             chunks = [
                 item for item in chunks
                 if str(item.get("heading_id")) == str(resolved_heading_id)
+                or item.get("selection_role") == "global_rescue"
+                or item.get("type") == "heading_catalog"
             ]
 
         normalized = []
@@ -175,6 +185,8 @@ def format_context(retrieval_result):
             # Preserve useful retrieval annotations for constrained/global
             # results. Similarity scores are deliberately omitted from the
             # language context because they are not factual evidence.
+            if item.get("selection_role") == "global_rescue":
+                entry["match_type"] = "related_other_heading"
             if item.get("match_type"):
                 entry["match_type"] = item["match_type"]
             if item.get("matched_amount_idr") is not None:

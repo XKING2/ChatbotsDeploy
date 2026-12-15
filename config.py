@@ -40,6 +40,17 @@ DATA_DIR = os.getenv("DATA_DIR") or os.path.join(BASE_DIR, "data")
 PDF_FOLDER = os.path.join(DATA_DIR, "pdf")
 CHROMA_DB_PATH = os.path.join(DATA_DIR, "chroma_db")
 UPLOAD_FOLDER = os.path.join(DATA_DIR, "uploads")
+KNOWLEDGE_DB_DIR = os.path.join(
+    DATA_DIR,
+    "Knowladge_base"
+)
+
+KNOWLEDGE_DB_PATH = os.path.join(
+    KNOWLEDGE_DB_DIR,
+    "knowledge_base.sqlite3"
+)
+
+os.makedirs(KNOWLEDGE_DB_DIR, exist_ok=True)
 
 os.makedirs(DATA_DIR, exist_ok=True)
 os.makedirs(PDF_FOLDER, exist_ok=True)

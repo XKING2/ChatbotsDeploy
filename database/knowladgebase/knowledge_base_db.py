@@ -1,0 +1,484 @@
+"""Fondasi database SQLite untuk Knowledge Base chatbot Imigrasi.
+
+Modul ini hanya menyiapkan struktur database. Belum mengubah pipeline ingestion,
+ChromaDB, ataupun kode retrieval.
+
+Pemakaian awal:
+    from database.knowladgebase.knowledge_base_db import initialize_database
+    initialize_database()
+
+Lokasi database ditentukan dari config.py:
+    data/Knowladge_base/knowledge_base.sqlite3
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterator
+
+# Gunakan konfigurasi proyek sebagai satu-satunya sumber lokasi database.
+# config.py berada di folder utama KanimChatbots dan menentukan DATA_DIR serta
+# KNOWLEDGE_DB_PATH. Dengan begitu lokasi tidak bergantung pada posisi file ini.
+from config import KNOWLEDGE_DB_PATH
+
+DB_PATH = Path(KNOWLEDGE_DB_PATH).expanduser()
+SCHEMA_VERSION = 2
+
+
+SCHEMA_SQL = r"""
+CREATE TABLE IF NOT EXISTS documents (
+    document_id       TEXT PRIMARY KEY,
+    original_filename TEXT NOT NULL,
+    stored_filename   TEXT NOT NULL,
+    file_path         TEXT NOT NULL,
+    file_sha256       TEXT,
+    file_size_bytes   INTEGER CHECK (file_size_bytes IS NULL OR file_size_bytes >= 0),
+    mime_type         TEXT NOT NULL DEFAULT 'application/pdf',
+    status            TEXT NOT NULL DEFAULT 'ACTIVE'
+                      CHECK (status IN ('ACTIVE', 'PROCESSING', 'FAILED', 'ARCHIVED')),
+    uploaded_by_id    TEXT,
+    uploaded_by_name  TEXT,
+    created_at        TEXT NOT NULL,
+    updated_at        TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_documents_status
+    ON documents(status);
+CREATE INDEX IF NOT EXISTS idx_documents_file_hash
+    ON documents(file_sha256);
+
+
+-- Master Heading: satu Heading dapat dipakai oleh beberapa dokumen PDF.
+CREATE TABLE IF NOT EXISTS headings (
+    heading_id      TEXT PRIMARY KEY,
+    heading_text    TEXT NOT NULL,
+    normalized_text TEXT NOT NULL UNIQUE,
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL
+);
+
+
+-- Relasi/kemunculan Heading dalam satu PDF.
+-- occurrence_no membedakan jika Heading yang sama muncul lebih dari sekali.
+CREATE TABLE IF NOT EXISTS document_headings (
+    document_heading_id TEXT PRIMARY KEY,
+    document_id         TEXT NOT NULL,
+    heading_id          TEXT NOT NULL,
+    occurrence_no       INTEGER NOT NULL DEFAULT 1 CHECK (occurrence_no > 0),
+    display_order       INTEGER NOT NULL CHECK (display_order > 0),
+    page_start          INTEGER CHECK (page_start IS NULL OR page_start > 0),
+    page_end            INTEGER CHECK (page_end IS NULL OR page_end > 0),
+    created_at          TEXT NOT NULL,
+    FOREIGN KEY (document_id) REFERENCES documents(document_id) ON DELETE CASCADE,
+    FOREIGN KEY (heading_id) REFERENCES headings(heading_id) ON DELETE RESTRICT,
+    UNIQUE (document_id, display_order),
+    UNIQUE (document_id, heading_id, occurrence_no),
+    UNIQUE (document_heading_id, heading_id),
+    CHECK (page_start IS NULL OR page_end IS NULL OR page_end >= page_start)
+);
+
+CREATE INDEX IF NOT EXISTS idx_document_headings_document
+    ON document_headings(document_id);
+CREATE INDEX IF NOT EXISTS idx_document_headings_heading
+    ON document_headings(heading_id);
+
+
+-- Master Subheading terikat pada Heading induknya.
+-- Nama "Persyaratan" di bawah dua Heading berbeda adalah dua record berbeda.
+CREATE TABLE IF NOT EXISTS subheadings (
+    subheading_id   TEXT PRIMARY KEY,
+    heading_id      TEXT NOT NULL,
+    subheading_text TEXT NOT NULL,
+    normalized_text TEXT NOT NULL,
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL,
+    FOREIGN KEY (heading_id) REFERENCES headings(heading_id) ON DELETE RESTRICT,
+    UNIQUE (heading_id, normalized_text),
+    UNIQUE (subheading_id, heading_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_subheadings_heading
+    ON subheadings(heading_id);
+
+
+-- Relasi/kemunculan Subheading dalam Heading pada dokumen tertentu.
+CREATE TABLE IF NOT EXISTS document_subheadings (
+    document_subheading_id TEXT PRIMARY KEY,
+    document_heading_id    TEXT NOT NULL,
+    subheading_id          TEXT NOT NULL,
+    heading_id             TEXT NOT NULL,
+    occurrence_no          INTEGER NOT NULL DEFAULT 1 CHECK (occurrence_no > 0),
+    display_order          INTEGER NOT NULL CHECK (display_order > 0),
+    page_start             INTEGER CHECK (page_start IS NULL OR page_start > 0),
+    page_end               INTEGER CHECK (page_end IS NULL OR page_end > 0),
+    created_at             TEXT NOT NULL,
+    FOREIGN KEY (document_heading_id, heading_id)
+        REFERENCES document_headings(document_heading_id, heading_id) ON DELETE CASCADE,
+    FOREIGN KEY (subheading_id, heading_id)
+        REFERENCES subheadings(subheading_id, heading_id) ON DELETE RESTRICT,
+    UNIQUE (document_heading_id, display_order),
+    UNIQUE (document_heading_id, subheading_id, occurrence_no),
+    CHECK (page_start IS NULL OR page_end IS NULL OR page_end >= page_start)
+);
+
+CREATE INDEX IF NOT EXISTS idx_document_subheadings_parent
+    ON document_subheadings(document_heading_id);
+CREATE INDEX IF NOT EXISTS idx_document_subheadings_subheading
+    ON document_subheadings(subheading_id);
+
+
+-- Teks setiap chunk disimpan terpisah per kemunculan Subheading dalam PDF.
+CREATE TABLE IF NOT EXISTS chunks (
+    chunk_id                TEXT PRIMARY KEY,
+    document_subheading_id  TEXT NOT NULL,
+    chunk_index             INTEGER NOT NULL CHECK (chunk_index > 0),
+    total_chunks            INTEGER NOT NULL CHECK (total_chunks > 0),
+    display_text            TEXT NOT NULL,
+    retrieval_text          TEXT NOT NULL,
+    content_hash            TEXT NOT NULL,
+    embedding_input_hash    TEXT NOT NULL,
+    page_start              INTEGER CHECK (page_start IS NULL OR page_start > 0),
+    page_end                INTEGER CHECK (page_end IS NULL OR page_end > 0),
+    created_at              TEXT NOT NULL,
+    updated_at              TEXT NOT NULL,
+    FOREIGN KEY (document_subheading_id)
+        REFERENCES document_subheadings(document_subheading_id) ON DELETE CASCADE,
+    UNIQUE (document_subheading_id, chunk_index),
+    CHECK (page_start IS NULL OR page_end IS NULL OR page_end >= page_start)
+);
+
+CREATE INDEX IF NOT EXISTS idx_chunks_document_subheading
+    ON chunks(document_subheading_id);
+CREATE INDEX IF NOT EXISTS idx_chunks_content_hash
+    ON chunks(content_hash);
+
+
+-- Satu chunk dapat memiliki embedding dari model/tugas yang berbeda.
+-- Vector disimpan sebagai BLOB float32; dimensi vector dicatat terpisah.
+CREATE TABLE IF NOT EXISTS chunk_embeddings (
+    chunk_id          TEXT NOT NULL,
+    embedding_model   TEXT NOT NULL,
+    task_type         TEXT NOT NULL DEFAULT '',
+    vector            BLOB NOT NULL,
+    vector_dimension  INTEGER NOT NULL CHECK (vector_dimension > 0),
+    input_hash        TEXT NOT NULL,
+    created_at        TEXT NOT NULL,
+    PRIMARY KEY (chunk_id, embedding_model, task_type),
+    FOREIGN KEY (chunk_id) REFERENCES chunks(chunk_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_chunk_embeddings_model
+    ON chunk_embeddings(embedding_model);
+
+
+-- Satu batch mewakili satu operasi upload/pemrosesan terhadap satu PDF.
+CREATE TABLE IF NOT EXISTS ingestion_batches (
+    batch_id          TEXT PRIMARY KEY,
+    document_id       TEXT,
+    operation         TEXT NOT NULL
+                      CHECK (operation IN ('UPLOAD', 'UPDATE', 'REPROCESS', 'RESTORE')),
+    status            TEXT NOT NULL DEFAULT 'PENDING'
+                      CHECK (status IN ('PENDING', 'PROCESSING', 'SUCCEEDED', 'PARTIAL', 'FAILED')),
+    started_by_id     TEXT,
+    started_by_name   TEXT NOT NULL,
+    actor_type        TEXT NOT NULL CHECK (actor_type IN ('ADMIN', 'SYSTEM')),
+    started_at        TEXT NOT NULL,
+    finished_at       TEXT,
+    file_hash_before  TEXT,
+    file_hash_after   TEXT,
+    result_summary    TEXT NOT NULL DEFAULT '{}',
+    error_message     TEXT,
+    FOREIGN KEY (document_id) REFERENCES documents(document_id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_ingestion_batches_document
+    ON ingestion_batches(document_id);
+CREATE INDEX IF NOT EXISTS idx_ingestion_batches_status
+    ON ingestion_batches(status);
+
+
+-- Audit trail bersifat append-only: catatan lama tidak boleh diedit/dihapus.
+-- actor_id disimpan sebagai TEXT karena tabel Admin aplikasi berada di database
+-- aplikasi yang terpisah dan bisa menggunakan MySQL atau SQLite.
+CREATE TABLE IF NOT EXISTS audit_logs (
+    audit_id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor_id       TEXT,
+    actor_name     TEXT NOT NULL,
+    actor_type     TEXT NOT NULL CHECK (actor_type IN ('ADMIN', 'SYSTEM')),
+    action         TEXT NOT NULL
+                   CHECK (action IN (
+                       'CREATE', 'UPDATE', 'DELETE', 'RESTORE',
+                       'UPLOAD', 'PROCESS', 'REPROCESS', 'ARCHIVE'
+                   )),
+    entity_type    TEXT NOT NULL,
+    entity_id      TEXT NOT NULL,
+    document_id    TEXT,
+    batch_id       TEXT,
+    changed_fields TEXT NOT NULL DEFAULT '[]',
+    old_values     TEXT NOT NULL DEFAULT '{}',
+    new_values     TEXT NOT NULL DEFAULT '{}',
+    description    TEXT NOT NULL,
+    created_at     TEXT NOT NULL
+    -- document_id dan batch_id sengaja tanpa FOREIGN KEY agar catatan audit
+    -- tetap utuh ketika dokumen/batch sumber dihapus.
+);
+
+CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at
+    ON audit_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_actor
+    ON audit_logs(actor_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_entity
+    ON audit_logs(entity_type, entity_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_document
+    ON audit_logs(document_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_batch
+    ON audit_logs(batch_id);
+
+CREATE TRIGGER IF NOT EXISTS trg_audit_logs_no_update
+BEFORE UPDATE ON audit_logs
+BEGIN
+    SELECT RAISE(ABORT, 'audit_logs bersifat append-only dan tidak boleh diubah');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_audit_logs_no_delete
+BEFORE DELETE ON audit_logs
+BEGIN
+    SELECT RAISE(ABORT, 'audit_logs bersifat append-only dan tidak boleh dihapus');
+END;
+"""
+
+
+def utc_now() -> str:
+    """Waktu UTC dalam ISO-8601 agar konsisten lintas server."""
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def connect(db_path: str | Path | None = None) -> sqlite3.Connection:
+    """Membuka koneksi dengan foreign key dan timeout aktif."""
+    target = str(db_path or DB_PATH)
+    if target != ":memory:":
+        Path(target).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)
+
+    conn = sqlite3.connect(target, timeout=30)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA busy_timeout = 30000")
+    conn.execute("PRAGMA synchronous = FULL")
+    if target != ":memory:":
+        conn.execute("PRAGMA journal_mode = WAL")
+    return conn
+
+
+MIGRATION_V2_SQL = r"""
+-- Versi 2: alias dan embedding metadata Heading/Subheading/Alias.
+-- Kolom ini menyimpan hash input embedding terakhir yang dianggap berlaku.
+ALTER TABLE headings ADD COLUMN embedding_input_hash TEXT;
+ALTER TABLE subheadings ADD COLUMN embedding_input_hash TEXT;
+
+CREATE TABLE IF NOT EXISTS aliases (
+    alias_id              TEXT PRIMARY KEY,
+    alias_scope           TEXT NOT NULL
+                          CHECK (alias_scope IN ('HEADING', 'SUBHEADING')),
+    heading_id            TEXT NOT NULL,
+    subheading_id         TEXT,
+    alias_text            TEXT NOT NULL,
+    normalized_text       TEXT NOT NULL,
+    embedding_input_hash  TEXT,
+    created_at            TEXT NOT NULL,
+    updated_at            TEXT NOT NULL,
+    FOREIGN KEY (heading_id) REFERENCES headings(heading_id) ON DELETE CASCADE,
+    FOREIGN KEY (subheading_id, heading_id)
+        REFERENCES subheadings(subheading_id, heading_id) ON DELETE CASCADE,
+    CHECK (
+        (alias_scope = 'HEADING' AND subheading_id IS NULL) OR
+        (alias_scope = 'SUBHEADING' AND subheading_id IS NOT NULL)
+    )
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_aliases_heading_unique
+    ON aliases(heading_id, normalized_text)
+    WHERE alias_scope = 'HEADING';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_aliases_subheading_unique
+    ON aliases(subheading_id, normalized_text)
+    WHERE alias_scope = 'SUBHEADING';
+CREATE INDEX IF NOT EXISTS idx_aliases_heading
+    ON aliases(heading_id, alias_scope);
+CREATE INDEX IF NOT EXISTS idx_aliases_subheading
+    ON aliases(subheading_id) WHERE subheading_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS heading_embeddings (
+    heading_id       TEXT NOT NULL,
+    embedding_model  TEXT NOT NULL,
+    task_type        TEXT NOT NULL DEFAULT '',
+    vector           BLOB NOT NULL,
+    vector_dimension INTEGER NOT NULL CHECK (vector_dimension > 0),
+    input_hash       TEXT NOT NULL,
+    created_at       TEXT NOT NULL,
+    PRIMARY KEY (heading_id, embedding_model, task_type),
+    FOREIGN KEY (heading_id) REFERENCES headings(heading_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_heading_embeddings_model
+    ON heading_embeddings(embedding_model);
+
+CREATE TABLE IF NOT EXISTS subheading_embeddings (
+    subheading_id    TEXT NOT NULL,
+    embedding_model  TEXT NOT NULL,
+    task_type        TEXT NOT NULL DEFAULT '',
+    vector           BLOB NOT NULL,
+    vector_dimension INTEGER NOT NULL CHECK (vector_dimension > 0),
+    input_hash       TEXT NOT NULL,
+    created_at       TEXT NOT NULL,
+    PRIMARY KEY (subheading_id, embedding_model, task_type),
+    FOREIGN KEY (subheading_id) REFERENCES subheadings(subheading_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_subheading_embeddings_model
+    ON subheading_embeddings(embedding_model);
+
+CREATE TABLE IF NOT EXISTS alias_embeddings (
+    alias_id         TEXT NOT NULL,
+    embedding_model  TEXT NOT NULL,
+    task_type        TEXT NOT NULL DEFAULT '',
+    vector           BLOB NOT NULL,
+    vector_dimension INTEGER NOT NULL CHECK (vector_dimension > 0),
+    input_hash       TEXT NOT NULL,
+    created_at       TEXT NOT NULL,
+    PRIMARY KEY (alias_id, embedding_model, task_type),
+    FOREIGN KEY (alias_id) REFERENCES aliases(alias_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_alias_embeddings_model
+    ON alias_embeddings(embedding_model);
+"""
+
+
+def migrate_database(conn: sqlite3.Connection) -> int:
+    """Migrasikan database secara berurutan dan atomik hingga schema terkini."""
+    version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+    if version > SCHEMA_VERSION:
+        raise RuntimeError(
+            f"Schema database ({version}) lebih baru daripada aplikasi ({SCHEMA_VERSION})."
+        )
+
+    # Versi 0 berarti database baru atau schema lama yang belum diberi versi.
+    if version == 0:
+        conn.executescript(SCHEMA_SQL)
+        conn.execute("PRAGMA user_version = 1")
+        conn.commit()
+        version = 1
+
+    if version == 1:
+        try:
+            conn.executescript(
+                "BEGIN IMMEDIATE;\n"
+                + MIGRATION_V2_SQL
+                + "\nPRAGMA user_version = 2;\nCOMMIT;"
+            )
+        except Exception:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
+        version = 2
+
+    return version
+
+
+def initialize_database(db_path: str | Path | None = None) -> Path | str:
+    """Membuat schema baru atau menaikkan database lama tanpa menghapus data."""
+    target = str(db_path or DB_PATH)
+    conn = connect(target)
+    try:
+        version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        if version == 0:
+            # CREATE IF NOT EXISTS menjaga kemungkinan schema lama dibuat
+            # sebelum user_version sempat ditulis.
+            conn.executescript(SCHEMA_SQL)
+            conn.execute("PRAGMA user_version = 1")
+            conn.commit()
+        migrate_database(conn)
+        conn.commit()
+    finally:
+        conn.close()
+    return target if target == ":memory:" else Path(target)
+
+
+@contextmanager
+def transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
+    """Transaksi eksplisit; perubahan data dan audit log harus satu transaksi."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def write_audit_log(
+    conn: sqlite3.Connection,
+    *,
+    actor_name: str,
+    actor_type: str,
+    action: str,
+    entity_type: str,
+    entity_id: str,
+    description: str,
+    actor_id: str | int | None = None,
+    document_id: str | None = None,
+    batch_id: str | None = None,
+    changed_fields: list[str] | None = None,
+    old_values: dict[str, Any] | None = None,
+    new_values: dict[str, Any] | None = None,
+) -> int:
+    """Menambahkan satu catatan audit pada koneksi/transaksi yang sedang aktif.
+
+    Fungsi ini tidak melakukan commit sendiri. Panggil di dalam transaksi yang
+    sama dengan INSERT/UPDATE/DELETE data yang sedang dicatat.
+    """
+    actor_type = actor_type.upper().strip()
+    action = action.upper().strip()
+    if actor_type not in {"ADMIN", "SYSTEM"}:
+        raise ValueError("actor_type harus ADMIN atau SYSTEM")
+    if action not in {
+        "CREATE", "UPDATE", "DELETE", "RESTORE",
+        "UPLOAD", "PROCESS", "REPROCESS", "ARCHIVE",
+    }:
+        raise ValueError(f"action tidak dikenal: {action}")
+    if not actor_name.strip():
+        raise ValueError("actor_name wajib diisi")
+    if not entity_type.strip() or not str(entity_id).strip():
+        raise ValueError("entity_type dan entity_id wajib diisi")
+    if not description.strip():
+        raise ValueError("description wajib diisi")
+
+    cursor = conn.execute(
+        """INSERT INTO audit_logs (
+               actor_id, actor_name, actor_type, action,
+               entity_type, entity_id, document_id, batch_id,
+               changed_fields, old_values, new_values,
+               description, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            None if actor_id is None else str(actor_id),
+            actor_name.strip(),
+            actor_type,
+            action,
+            entity_type.strip(),
+            str(entity_id),
+            document_id,
+            batch_id,
+            json.dumps(changed_fields or [], ensure_ascii=False),
+            json.dumps(old_values or {}, ensure_ascii=False, default=str),
+            json.dumps(new_values or {}, ensure_ascii=False, default=str),
+            description.strip(),
+            utc_now(),
+        ),
+    )
+    return int(cursor.lastrowid)
+
+
+if __name__ == "__main__":
+    path = initialize_database()
+    print(f"Database Knowledge Base siap: {path}")

@@ -318,9 +318,10 @@ class Catalog:
         # katalog heading. Ini membuat 'SKIM' dan 'Affidavit' dikenali, tetapi
         # tidak membiarkan 'KITAS' memilih heading pembuatan secara sembarang.
         for query in normalized_texts:
-            if CJK.search(query):
-                continue
-            for token in query.split():
+            # Jangan membuang seluruh fallback hanya karena query mengandung
+            # CJK. Istilah Latin seperti Affidavit, SKIM, atau akronim layanan
+            # tetap perlu dievaluasi pada pertanyaan campuran CJK + Latin.
+            for token in re.findall(r"[a-z0-9]{3,}", query.casefold()):
                 canonical = _canonical_token(token)
                 if len(canonical) < 3 or canonical in _GENERIC_EXPLICIT_TOKENS:
                     continue
@@ -487,11 +488,32 @@ class ContextUnderstanding:
                                    -(r["best_cosine"] or 0.0), r["heading_id"]))
         return ranked
 
+    @staticmethod
+    def _matched_subheading_facets(subheading, requested_facets, facet_markers):
+        """Cocokkan facet pertanyaan dengan nama subheading tanpa mengubah skor RRF."""
+        normalized_subheading = normalize(subheading)
+        if not normalized_subheading:
+            return []
+
+        matched = []
+        for facet in requested_facets or []:
+            markers = (facet_markers or {}).get(facet, (facet,))
+            for marker in markers:
+                normalized_marker = normalize(marker)
+                if normalized_marker and _contains(normalized_subheading, normalized_marker):
+                    matched.append(facet)
+                    break
+        return matched
+
     def rank_subheadings(self, heading_id, subheading_results, alias_results,
-                         chunk_results, catalog):
-        """
-        Subheading di dalam heading terpilih, digabung dengan RRF dari
-        pencarian subheading, alias subheading, dan chunk dalam heading itu.
+                         chunk_results, catalog, requested_facets=None,
+                         facet_subheading_markers=None):
+        """Rank subheading dengan RRF, tetapi dahulukan struktur SOP yang cocok
+        dengan facet yang secara eksplisit diminta.
+
+        Selain kandidat hasil semantic search, semua subheading di dalam heading
+        terpilih diperiksa dari katalog. Ini memungkinkan subheading prosedur atau
+        persyaratan ditemukan walaupun tidak masuk Top-K semantic subheading.
         """
         evidence = {}
 
@@ -513,20 +535,49 @@ class ContextUnderstanding:
         feed("alias", alias_results)
         feed("chunk", chunk_results)
 
+        # Tambahkan kandidat struktural yang cocok dengan facet, sekalipun tidak
+        # ditemukan oleh Top-K semantic. _assemble() nantinya mengambil seluruh
+        # chunk pada subheading terpilih dan menghitung cosine terhadap query.
+        requested_facets = list(dict.fromkeys(requested_facets or []))
+        if requested_facets:
+            for sid, info in (getattr(catalog, "subheadings", {}) or {}).items():
+                if str(info.get("heading_id")) != str(heading_id):
+                    continue
+                name = str(info.get("name") or "")
+                matches = self._matched_subheading_facets(
+                    name, requested_facets, facet_subheading_markers
+                )
+                if not matches:
+                    continue
+                evidence.setdefault(str(sid), {
+                    "ranks": {}, "cosine": None,
+                    "item": {"subheading": name, "heading_id": str(heading_id)},
+                })
+
         candidates = []
         for sid, slot in evidence.items():
             info = catalog.subheading(sid)
+            name = (slot["item"].get("subheading")
+                    or (info["name"] if info else None))
+            matched_facets = self._matched_subheading_facets(
+                name, requested_facets, facet_subheading_markers
+            )
             candidates.append({
                 "subheading_id": sid,
-                "subheading": (slot["item"].get("subheading")
-                               or (info["name"] if info else None)),
+                "subheading": name,
                 "rrf_score": sum(1.0 / (RRF_K + r) for r in slot["ranks"].values()),
                 "channel_ranks": slot["ranks"],
                 "channel_count": len(slot["ranks"]),
                 "score": slot["cosine"],
+                "matched_facets": matched_facets,
+                "facet_match": bool(matched_facets),
+                "match_type": "facet_subheading" if matched_facets else "rrf",
             })
 
+        # Facet cocok menjadi prioritas struktural; di antara kandidat yang
+        # sama-sama cocok, RRF dan ranking chunk tetap menjadi tie-breaker.
         candidates.sort(key=lambda c: (
+            -len(c["matched_facets"]),
             -c["rrf_score"],
             c["channel_ranks"].get("chunk", 99),
             c["channel_ranks"].get("subheading", 99),
@@ -548,6 +599,8 @@ class ContextUnderstanding:
         chunk_results=None,
         scoped_chunks: Optional[Callable[[str], list]] = None,
         language_info=None,  # diabaikan; bahasa dikenali LLM
+        requested_facets=None,
+        facet_subheading_markers=None,
     ):
         catalog = self.catalog()
         normalized_question = (
@@ -611,7 +664,9 @@ class ContextUnderstanding:
             if callable(scoped_chunks):
                 scoped = scoped_chunks(selected_id) or []
             subheading_candidates = self.rank_subheadings(
-                selected_id, subheading_results, alias_results, scoped, catalog
+                selected_id, subheading_results, alias_results, scoped, catalog,
+                requested_facets=requested_facets,
+                facet_subheading_markers=facet_subheading_markers,
             )
         best = subheading_candidates[0] if subheading_candidates else None
 
@@ -660,9 +715,12 @@ class ContextUnderstanding:
             "subheading_id": best["subheading_id"] if best else None,
             "subheading_score": best["score"] if best else None,
             "subheading_match_type": (
-                "rrf_" + "+".join(sorted(best["channel_ranks"]))
-                if best else None),
-            "subheading_candidates": subheading_candidates[:5],
+                best.get("match_type") if best and best.get("facet_match")
+                else ("rrf_" + "+".join(sorted(best["channel_ranks"]))
+                      if best else None)),
+            "selected_subheading_facets": best.get("matched_facets", []) if best else [],
+            "requested_facets": list(dict.fromkeys(requested_facets or [])),
+            "subheading_candidates": subheading_candidates[:8],
 
             "query_embedding": query_embedding,
             "anchored_topic": None,

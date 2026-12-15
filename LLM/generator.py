@@ -8,7 +8,9 @@ from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 
-load_dotenv(override=True)
+# Railway sudah menyuntikkan Variables ke os.environ. Jangan biarkan .env lokal
+# yang ikut ter-deploy menimpa nilai Variables dari Railway.
+load_dotenv(override=False)
 
 RATE_LIMIT_COOLDOWN = 65
 DAILY_FALLBACK_COOLDOWN = 6 * 3600
@@ -34,13 +36,32 @@ def _env_float(name, default):
         raise ValueError(f"{name} harus berupa angka.") from exc
 
 
-TIMEOUT_SECONDS = max(5.0, _env_float("LLM_TIMEOUT_SECONDS", 15))
+# Request batch berisi context cukup panjang; 15 detik terlalu agresif.
+TIMEOUT_SECONDS = max(60.0, _env_float("LLM_TIMEOUT_SECONDS", 60))
 # google-genai >= 3.0 defaults Gemini Developer API to v1. Some preview models
 # (including gemini-3-flash-preview) are only exposed on v1beta.
 API_VERSION = (os.getenv("GOOGLE_GENAI_API_VERSION", "v1beta") or "v1beta").strip()
 TRANSIENT_COOLDOWN = max(0.0, _env_float("LLM_TRANSIENT_COOLDOWN", 8))
-MAX_OUTPUT_TOKENS = max(128, _env_int("LLM_MAX_OUTPUT_TOKENS", 1200))
-THINKING_LEVEL = os.getenv("LLM_THINKING_LEVEL", "minimal").strip().lower() or "minimal"
+MAX_OUTPUT_TOKENS = max(4096, _env_int("LLM_MAX_OUTPUT_TOKENS", 4096))
+THINKING_LEVEL = os.getenv("LLM_THINKING_LEVEL", "minimal").strip().lower()
+THINKING_LEVEL = None if THINKING_LEVEL in {"", "off", "none", "disabled", "false", "0"} else THINKING_LEVEL
+
+# Override per model, contoh: gemini-3.6-flash:minimal,gemini-3.8-flash:off.
+def _load_model_thinking_levels():
+    raw = os.getenv("LLM_THINKING_LEVELS", "").strip()
+    result = {}
+    for entry in raw.split(","):
+        if not entry.strip():
+            continue
+        if ":" not in entry:
+            raise ValueError("LLM_THINKING_LEVELS harus berbentuk model:level, dipisahkan koma.")
+        model_name, level = entry.split(":", 1)
+        model_name = model_name.strip().lower()
+        level = level.strip().lower()
+        result[model_name] = None if level in {"", "off", "none", "disabled", "false", "0"} else level
+    return result
+
+MODEL_THINKING_LEVELS = _load_model_thinking_levels()
 THINKING_BUDGET = _env_int("LLM_THINKING_BUDGET", -1)
 _TEMPERATURE = os.getenv("LLM_TEMPERATURE", "").strip()
 
@@ -48,7 +69,10 @@ MODELS = {
     "gemini-2.5-flash": {"family": "2.5", "aliases": ("2.5-flash",)},
     "gemini-3-flash-preview": {"family": "3", "aliases": ("3-flash",)},
     "gemini-3.5-flash": {"family": "3", "aliases": ()},
-
+    "gemini-3.5-flash-lite": {"family": "3", "aliases": ("3.5-flash-lite",)},
+    "gemini-3.6-flash": {"family": "3", "aliases": ("3.6-flash",)},
+    "gemini-3.7-flash": {"family": "3", "aliases": ("3.7-flash",)},
+    "gemini-3.8-flash": {"family": "3", "aliases": ("3.8-flash",)},
 }
 _ALIASES = {
     alias: name
@@ -69,7 +93,7 @@ def resolve_model(value):
     raise ValueError(f"Nama model tidak valid: {value!r}")
 
 
-LLM_MODEL = resolve_model(os.getenv("LLM_MODEL", "gemini-3-flash-preview"))
+LLM_MODEL = resolve_model(os.getenv("LLM_MODEL", "gemini-3.5-flash-lite"))
 _fallback_raw = os.getenv("LLM_FALLBACK_MODELS")
 if _fallback_raw is None:
     _fallback_raw = "gemini-3.8-flash"
@@ -88,7 +112,8 @@ for _name in KEY_NAMES:
         KEYS.append((_name, _value))
         _seen.add(_value)
 if not KEYS:
-    raise ValueError("Tidak ada GEMINI_API_KEY yang ditemukan di .env")
+    print("[Gemini] PERINGATAN: GEMINI_API_KEY tidak ditemukan pada environment. "
+          "Tambahkan GEMINI_API_KEY di Railway → service Flask → Variables.")
 
 _http = types.HttpOptions(
     api_version=API_VERSION,
@@ -113,6 +138,16 @@ class LLMUnavailableError(RuntimeError):
     """All configured Gemini models are temporarily unavailable."""
 
 
+def _thinking_level_for_model(model):
+    """Resolve thinking level per model; the observed 3.8 fallback rejects MINIMAL."""
+    if model in MODEL_THINKING_LEVELS:
+        return MODEL_THINKING_LEVELS[model]
+    # Model fallback ini secara eksplisit menolak thinking_level=MINIMAL pada log pengguna.
+    if model == "gemini-3.8-flash":
+        return None
+    return THINKING_LEVEL
+
+
 def _make_config(model, thinking=True):
     options = {
         "automatic_function_calling": types.AutomaticFunctionCallingConfig(disable=True),
@@ -126,12 +161,20 @@ def _make_config(model, thinking=True):
     if thinking:
         try:
             if MODELS[model]["family"] == "3":
-                options["thinking_config"] = types.ThinkingConfig(thinking_level=THINKING_LEVEL)
+                level = _thinking_level_for_model(model)
+                if level:
+                    options["thinking_config"] = types.ThinkingConfig(thinking_level=level)
             elif THINKING_BUDGET >= 0:
                 options["thinking_config"] = types.ThinkingConfig(thinking_budget=THINKING_BUDGET)
         except Exception as exc:
             print(f"[Gemini] Thinking config tidak didukung SDK: {exc}")
     return types.GenerateContentConfig(**options)
+
+
+def _thinking_label(model):
+    if MODELS[model]["family"] == "3":
+        return _thinking_level_for_model(model) or "off/default"
+    return f"budget={THINKING_BUDGET}" if THINKING_BUDGET >= 0 else "default"
 
 
 def _error_code(error):
@@ -218,7 +261,7 @@ def _try_model(model, prompt):
 
     print(
         f"[Gemini] model={model} | prompt={len(prompt):,} karakter | "
-        f"thinking={THINKING_LEVEL} | timeout={TIMEOUT_SECONDS:g}s | "
+        f"thinking={_thinking_label(model)} | timeout={TIMEOUT_SECONDS:g}s | "
         f"fallback-models={len(MODEL_CHAIN)-1}"
     )
 
@@ -302,6 +345,15 @@ def _try_model(model, prompt):
 def generate_answer(prompt: str) -> str:
     if not isinstance(prompt, str) or not prompt.strip():
         raise ValueError("Prompt kosong atau tidak valid")
+
+    # Validasi saat benar-benar membutuhkan LLM, bukan ketika modul di-import.
+    # Ini memungkinkan makeadmin.py mengimpor app.py tanpa harus memanggil Gemini.
+    if not KEYS:
+        raise LLMUnavailableError(
+            "GEMINI_API_KEY belum dikonfigurasi. Tambahkan GEMINI_API_KEY "
+            "(dan opsional GEMINI_API_KEY_1 sampai _5) pada Railway Variables "
+            "untuk service Flask, atau isi di file .env saat development lokal."
+        )
 
     for index, model in enumerate(MODEL_CHAIN):
         answer = _try_model(model, prompt)

@@ -1,19 +1,18 @@
 {
-  "day": "2026-12-10",
+  "day": "2026-12-13",
   "used": {
-    "4eddc1b4:gemini-3.5-flash": 10,
-    "44271e8a:gemini-3.5-flash": 22,
-    "fb05ad05:gemini-3.5-flash": 21,
-    "34402d4a:gemini-3.5-flash": 21,
-    "335cb747:gemini-3.5-flash": 21,
-    "2c58fc34:gemini-3.5-flash": 20,
-    "5cc1159d:gemini-3.5-flash": 12,
-    "bf84dbaa:gemini-3.5-flash": 8,
-    "bf84dbaa:gemini-3-flash-preview": 1
+    "335cb747:gemini-3.7-flash": 1,
+    "4eddc1b4:gemini-3.7-flash": 1,
+    "5cc1159d:gemini-3.7-flash": 4,
+    "2c58fc34:gemini-3.7-flash": 1,
+    "335cb747:gemini-2.5-flash": 20,
+    "4eddc1b4:gemini-2.5-flash": 20,
+    "5cc1159d:gemini-2.5-flash": 4,
+    "2c58fc34:gemini-2.5-flash": 20,
+    "0fe4227f:gemini-2.5-flash": 7,
+    "34402d4a:gemini-2.5-flash": 5,
+    "bf84dbaa:gemini-2.5-flash": 5
   },
-  "exhausted": {
-    "34402d4a:gemini-3.5-flash": "429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \\n* Q",
-    "fb05ad05:gemini-3.5-flash": "429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \\n* Q"
-  },
-  "next_key_index": 2
+  "exhausted": {},
+  "next_key_index": 1
 }

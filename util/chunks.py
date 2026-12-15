@@ -1,172 +1,98 @@
-"""
-Operasi khusus chunk knowledge base.
+"""Operasi chunk untuk pipeline ChromaDB lama selama masa transisi.
 
-Modul ini memberi identitas sumber pada chunk, menyimpan chunk beserta
-embedding, menghapus chunk kedaluwarsa hanya dari sumber yang sedang
-diperbarui, dan menangani penggantian subheading lintas PDF.
+Penyimpanan Knowledge Base SQLite menggunakan
+`database.knowladgebase.ingestion_service`. Modul ini dipertahankan untuk
+pipeline ChromaDB lama agar retrieval tetap dapat dipakai sampai cutover.
+
+PENTING: chunk milik PDF lain tidak boleh dihapus hanya karena Heading dan
+Subheading-nya sama. Fungsi delete_replaced_chunks dipertahankan sebagai
+kompatibilitas, tetapi sengaja menjadi no-op.
 """
 
-from database.chroma_db import add_chunks  # Menyimpan chunk ke collection target.
-from util.embeddings import embed_items  # Menggunakan ulang atau membuat embedding chunk.
-from util.common import batches  # Membaca record Chroma per batch.
-from util.reporting import log  # Mencatat jumlah chunk yang diproses/dihapus.
-from util.settings import COPY_BATCH_SIZE  # Batas jumlah ID saat penghapusan batch.
+from database.chroma_db import add_chunks
+from util.embeddings import embed_items
+from util.common import batches
+from util.reporting import log
+from util.settings import COPY_BATCH_SIZE
 
 
 def prepare_chunks(chunks, source_id, source_file):
-    """Beri identitas dokumen dan ID chunk unik antar-PDF."""
-
-    # Beri setiap chunk identitas dokumen asal sebelum disimpan ke Chroma.
+    """Beri identitas sumber pada chunk tanpa menggandakan prefix source_id."""
+    prefix = f"{source_id}::"
     for chunk in chunks:
-        # source_id mengikat chunk ke satu file PDF untuk update/hapus terarah.
         chunk["source_id"] = source_id
-        # source_file menyimpan nama/path sumber untuk pelacakan dan audit.
         chunk["source_file"] = source_file
-        # Prefix source_id mencegah ID chunk bertabrakan antar-PDF.
-        chunk["content_chunk_id"] = (
-            f"{source_id}::{chunk['content_chunk_id']}"
-        )
-
-        # Chunk tanpa teks retrieval tidak boleh masuk ke vector 
+        chunk_id = str(chunk.get("content_chunk_id") or "")
+        if not chunk_id:
+            raise ValueError("Chunk tidak memiliki content_chunk_id.")
+        if not chunk_id.startswith(prefix):
+            chunk_id = prefix + chunk_id
+        chunk["content_chunk_id"] = chunk_id
         if not chunk.get("retrieval_text"):
             raise ValueError("Retrieval text chunk kosong.")
-
     return chunks
 
 
 def process_chunks(chunks, collection, active):
-    """Membuat/menggunakan ulang embedding chunk lalu menyimpan chunk ke collection staging."""
-    # Siapkan bentuk ringkas item yang dibutuhkan oleh modul embedding.
+    """Buat/reuse embedding lalu simpan ke collection Chroma target."""
+    if not chunks:
+        return
     items = [
-        {
-            "id": chunk["content_chunk_id"],
-            "text": chunk["retrieval_text"],
-            "hash": chunk["content_hash"]
-        }
+        {"id": chunk["content_chunk_id"], "text": chunk["retrieval_text"], "hash": chunk["content_hash"]}
         for chunk in chunks
     ]
-
-    # Gunakan embedding lama jika hash sama, atau buat embedding baru.
     vectors = embed_items(items, active, "Chunk")
-
-    # Tempelkan embedding yang cocok ke masing-masing chunk dalam urutan yang sama.
+    if len(vectors) != len(chunks) or any(vector is None for vector in vectors):
+        raise RuntimeError("Jumlah embedding chunk tidak lengkap.")
     for chunk, vector in zip(chunks, vectors):
         chunk["embedding"] = vector
-
-    # Pastikan jumlah chunk yang diterima storage sama dengan jumlah input.
     if add_chunks(chunks, target_collection=collection) != len(chunks):
         raise RuntimeError("Jumlah chunk yang disimpan tidak sesuai.")
 
 
 def delete_stale_chunks(collection, source_id, current_ids):
     """Hapus hanya chunk milik source_id yang sedang diproses."""
-
-    # Ambil seluruh ID chunk lama yang dimiliki PDF/source_id ini saja.
-    old_ids = set(
-        collection.get(where={"source_id": source_id}, include=[])["ids"]
-    )
-    # Selisih ID lama dan ID terbaru adalah chunk yang sudah tidak ada di PDF.
-    stale_ids = old_ids - set(current_ids)
-
-    # Hindari operasi delete jika tidak ada chunk lama yang harus dihapus.
+    old_ids = set(collection.get(where={"source_id": source_id}, include=[])["ids"])
+    stale_ids = old_ids - set(current_ids or [])
     if stale_ids:
-        collection.delete(ids=list(stale_ids))
-
-    log(f"Chunk lama yang dihapus: {len(stale_ids)}")
-
+        collection.delete(ids=sorted(stale_ids))
+    log(f"Chunk lama yang dihapus dari sumber ini: {len(stale_ids)}")
     for record_id in sorted(stale_ids):
         log(f"  HAPUS: {record_id}")
-
     return len(stale_ids)
 
 
 def list_sources(collection):
-    """{source_id: (source_file, jumlah_chunk)}"""
-
-    # Menyimpan ringkasan jumlah chunk berdasarkan source_id.
+    """Kembalikan {source_id: (source_file, jumlah_chunk)}."""
     sources = {}
-
-    # Baca metadata semua chunk secara bertahap untuk menghitung sumber.
-    # Scan metadata seluruh chunk di staging untuk mencari pasangan yang sama.
     for data in batches(collection, ["metadatas"]):
         for metadata in data["metadatas"]:
             metadata = metadata or {}
-            sid = metadata.get("source_id") or "(tanpa source_id)"
-            file, count = sources.get(sid, (metadata.get("source_file"), 0))
-            sources[sid] = (file, count + 1)
-
+            source_id = metadata.get("source_id") or "(tanpa source_id)"
+            source_file, count = sources.get(source_id, (metadata.get("source_file"), 0))
+            sources[source_id] = (source_file, count + 1)
     return sources
 
 
 def delete_sources(collection, source_ids, current_source_id):
-    """Hapus seluruh chunk milik source_id lama (opsional: --hapus-source)."""
-
-    # Hanya hapus source yang diminta secara eksplisit oleh pengguna.
+    """Hapus source hanya bila pengguna menyebut source_id secara eksplisit."""
     for source_id in source_ids:
-        # Lindungi PDF yang sedang diproses agar tidak ikut terhapus.
         if source_id == current_source_id:
-            raise RuntimeError(
-                "--hapus-source tidak boleh sama dengan PDF yang diproses."
-            )
-
-        # Cari semua chunk yang dimiliki source lama yang diminta dihapus.
-        ids = collection.get(
-            where={"source_id": source_id}, include=[]
-        )["ids"]
-
-        # Source ID yang tidak ditemukan dianggap kesalahan agar tidak diam-diam diabaikan.
+            raise RuntimeError("--hapus-source tidak boleh sama dengan PDF yang diproses.")
+        ids = collection.get(where={"source_id": source_id}, include=[])["ids"]
         if not ids:
             raise RuntimeError(f"source_id tidak ditemukan: {source_id}")
-
         for start in range(0, len(ids), COPY_BATCH_SIZE):
             collection.delete(ids=ids[start:start + COPY_BATCH_SIZE])
-
-        log(f"Sumber lama dihapus: {source_id} ({len(ids)} chunk)")
+        log(f"Sumber lama dihapus atas permintaan eksplisit: {source_id} ({len(ids)} chunk)")
 
 
 def delete_replaced_chunks(collection, source_id, chunks):
+    """Kompatibilitas legacy: tidak menghapus chunk dari PDF lain.
+
+    Versi lama menghapus chunk di sumber lain jika pasangan Heading/Subheading
+    sama. Perilaku tersebut bertentangan dengan model dokumen SQLite dan dapat
+    menyebabkan hilangnya isi PDF lain. Fungsi ini sengaja no-op.
     """
-    Satu subheading hanya boleh dimiliki satu PDF.
-
-    Chunk milik PDF lain dengan (heading_id, subheading_id) yang sama
-    dengan chunk PDF ini dihapus; PDF yang terbaru menggantikan.
-    Subheading lain milik PDF tersebut tidak disentuh.
-    """
-
-    # Buat pasangan heading/subheading dari dokumen baru untuk mendeteksi bagian yang digantikan.
-    keys = {
-        (chunk.get("heading_id"), chunk.get("subheading_id"))
-        for chunk in chunks
-    }
-
-    # Kumpulkan ID chunk milik PDF lain yang harus diganti.
-    replaced = []
-
-    for data in batches(collection, ["metadatas"]):
-        for record_id, metadata in zip(data["ids"], data["metadatas"]):
-            metadata = metadata or {}
-
-            # Hapus hanya record dari sumber lain dengan heading dan subheading yang sama.
-            if (
-                metadata.get("source_id") != source_id
-                and (
-                    metadata.get("heading_id"),
-                    metadata.get("subheading_id"),
-                ) in keys
-            ):
-                replaced.append(
-                    (record_id, metadata.get("source_file"))
-                )
-
-    # Hapus penggantian dalam batch agar permintaan Chroma tidak terlalu besar.
-    for start in range(0, len(replaced), COPY_BATCH_SIZE):
-        collection.delete(
-            ids=[rid for rid, _ in replaced[start:start + COPY_BATCH_SIZE]]
-        )
-
-    log(f"Chunk PDF lain yang digantikan: {len(replaced)}")
-
-    for record_id, file in replaced:
-        log(f"  DIGANTIKAN: {record_id} | {file}")
-
-    return len(replaced)
+    log("Penghapusan lintas PDF berdasarkan Heading/Subheading dinonaktifkan.")
+    return 0

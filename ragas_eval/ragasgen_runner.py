@@ -44,9 +44,9 @@ except ImportError:
 
 EXCEL_DIR = base.EXCEL_DIR
 INPUT_FILE = Path(os.getenv("RAGAS_GENERATION_INPUT_FILE",
-                            str(EXCEL_DIR / "ragas_dataset_generation.xlsx"))).expanduser()
+                            str(EXCEL_DIR / "ragas_dataset_generation2.xlsx"))).expanduser()
 OUTPUT_FILE = Path(os.getenv("RAGAS_GENERATION_OUTPUT_FILE",
-                             str(EXCEL_DIR / "Hasil_Evaluasi_Generasi_RAGAS.xlsx"))).expanduser()
+                             str(EXCEL_DIR / "Hasil_Evaluasi_Generasi_RAGAS2.xlsx"))).expanduser()
 SHEET_NAME = "Dataset Generation"
 
 BATCH_SIZE = int(os.getenv("RAGAS_GENERATION_BATCH_SIZE", "5"))              # jawaban per request (1-10)

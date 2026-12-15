@@ -6,7 +6,7 @@ from retrival.semantic_search import semantic_search
 from userquery.query_embedding import create_query_embedding
 from userquery.query_normalizer import normalize_query
 
-DEFAULT_QUESTION = "What is a Limited Stay Permit (ITAS)?"
+DEFAULT_QUESTION = "berapa biaya Perpanjangan Voa"
 
 
 def print_separator(title):

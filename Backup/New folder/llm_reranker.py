@@ -8,7 +8,7 @@ terlambat, atau jawabannya tidak valid, urutan semula dikembalikan tanpa perubah
 import json
 import re
 
-SNIPPET_CHARS = 700
+SNIPPET_CHARS = 300
 
 PROMPT = """You rank retrieved passages for a question-answering system.
 Question (any language): {question}
@@ -48,7 +48,7 @@ def parse_order(text, n):
     return result if listed >= max(1, n // 2) else None
 
 
-def llm_rerank(question, items, generate, top_n=8):
+def llm_rerank(question, items, generate, top_n=6):
     """Urutkan ulang `top_n` kandidat teratas; sisanya tetap di belakang. `generate(prompt) -> str`."""
     items = list(items)
     head, tail = items[:top_n], items[top_n:]

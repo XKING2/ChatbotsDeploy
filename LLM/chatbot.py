@@ -150,6 +150,7 @@ class ImmigrationChatbot:
         print("Heading          :", analysis.get("heading") or "-")
         print("Selected headings:", selected_headings or "-")
         print("Subheading       :", analysis.get("subheading") or "-")
+        print("Follow-up        :", analysis.get("is_followup", False))
 
         semantic_score = _semantic_scores(analysis)
         print(
@@ -254,19 +255,13 @@ class ImmigrationChatbot:
         }
 
         if evaluation:
-            # Pertahankan konteks yang dipakai untuk evaluasi retrieval.
-            # Urutan skor dipakai untuk evaluasi ranking; urutan konteks yang
-            # dikirim ke LLM tetap ditentukan oleh format_context/pipeline.
-            ranked = sorted(
-                retrieval_result.get("relevant_chunks", []),
-                key=lambda item: (
-                    item.get("score") is None,
-                    -(item.get("score") or 0.0),
-                ),
-            )
+            # Urutan konteks = urutan hasil reranker (relevant_chunks). JANGAN diurutkan ulang
+            # menurut cosine: itu membatalkan reranking dan menurunkan Context Precision.
+            # Katalog heading (global) bukan teks KB, jadi hanya chunk asli yang diambil.
             response["evaluation_contexts"] = [
                 item.get("content") or item.get("document") or ""
-                for item in ranked
+                for item in retrieval_result.get("relevant_chunks", [])
+                if item.get("type") != "heading_catalog"
             ]
             response["retrieved_score"] = best.get("score")
 
