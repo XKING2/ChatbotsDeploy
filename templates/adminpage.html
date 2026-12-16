@@ -1,363 +1,214 @@
-
 <!DOCTYPE html>
 <html lang="id">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="theme-color" content="#ffffff">
-
-    <title>Admin - Kantor Imigrasi Chatbot</title>
-
-    <link rel="icon" type="image/png"
-          href="{{ url_for('static', filename='image/logo1.png') }}">
-    <link rel="stylesheet"
-          href="{{ url_for('static', filename='css/auth.css') }}">
-
+    <title>Admin Knowledge Base - Kantor Imigrasi Chatbot</title>
+    <link rel="icon" type="image/png" href="{{ url_for('static', filename='image/logo1.png') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/auth.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/admin-knowledge.css') }}">
     <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
-    <script src="https://unpkg.com/@lottiefiles/lottie-player@latest/dist/lottie-player.js"></script>
 </head>
-
 <body class="admin-page">
-
 <div class="admin-app" id="adminApp">
-
-    <button type="button" class="admin-sidebar-overlay"
-            id="adminSidebarOverlay" aria-label="Tutup menu"></button>
+    <button type="button" class="admin-sidebar-overlay" id="adminSidebarOverlay" aria-label="Tutup menu"></button>
 
     <aside class="admin-sidebar" id="adminSidebar">
         <div class="admin-sidebar-header">
-            <button type="button" class="admin-icon-button admin-sidebar-close"
-                    id="adminSidebarClose" aria-label="Tutup menu">
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="M6 6l12 12M18 6L6 18"/>
-                </svg>
+            <button type="button" class="admin-icon-button admin-sidebar-close" id="adminSidebarClose" aria-label="Tutup menu">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
             </button>
-
-            <img
-                src="{{ url_for('static', filename='image/logo1.png') }}"
-                alt="Logo Kantor Imigrasi"
-                class="admin-sidebar-logo">
-
-            <div class="admin-sidebar-title">
-                Kantor Imigrasi<br>Chatbot
-            </div>
-
-            <div class="admin-badge">
-                <span class="admin-badge-dot"></span>
-                ADMIN PANEL
-            </div>
+            <img src="{{ url_for('static', filename='image/logo1.png') }}" alt="Logo Kantor Imigrasi" class="admin-sidebar-logo">
+            <div class="admin-sidebar-title">Kantor Imigrasi<br>Chatbot</div>
+            <div class="admin-badge"><span class="admin-badge-dot"></span> ADMIN PANEL</div>
         </div>
 
         <nav class="admin-sidebar-nav" aria-label="Navigasi admin">
             <div class="admin-nav-label">MENU UTAMA</div>
-
             <a href="{{ url_for('home') }}" class="admin-nav-link">
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-6v-7h-4v7H4a1 1 0 0 1-1-1z"/>
-                </svg>
-                <span>Kembali ke Chatbot</span>
-                <span class="admin-nav-arrow">↗</span>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-6v-7h-4v7H4a1 1 0 0 1-1-1z"/></svg>
+                <span>Kembali ke Chatbot</span><span class="admin-nav-arrow">↗</span>
             </a>
-
-            <a href="#knowledgeBase" class="admin-nav-link active"
-               aria-current="page">
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="M5 3.5h10l4 4V21H5a2 2 0 0 1-2-2V5.5a2 2 0 0 1 2-2z"/>
-                    <path d="M14 3.5V8h5M7 12h10M7 16h10"/>
-                </svg>
-                <span>Knowledge Base</span>
-            </a>
+            <button type="button" class="admin-nav-link active" data-view="overview" aria-current="page">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="5" rx="1"/><rect x="13" y="10" width="8" height="11" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/></svg>
+                <span>Ringkasan</span>
+            </button>
+            <button type="button" class="admin-nav-link" data-view="editor">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4zM8 8h8M8 12h8M8 16h4"/><path d="m15 16 2 2 4-4"/></svg>
+                <span>Perbaikan Data</span>
+            </button>
+            <button type="button" class="admin-nav-link" data-view="upload">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/></svg>
+                <span>Upload Dokumen</span>
+            </button>
+            <button type="button" class="admin-nav-link" data-view="audit">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+                <span>Riwayat Perubahan</span>
+            </button>
         </nav>
 
         <div class="admin-sidebar-bottom">
             <div class="admin-sidebar-note">
-                <div class="admin-note-icon">
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                        <circle cx="12" cy="12" r="9"/>
-                        <path d="M12 11v5M12 8h.01"/>
-                    </svg>
-                </div>
-                <div>
-                    <strong>Informasi</strong>
-                    <p>Kelola dokumen sumber pengetahuan chatbot.</p>
-                </div>
+                <div class="admin-note-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg></div>
+                <div><strong>SQLite Knowledge Base V2</strong><p>Perubahan data dicatat di audit log.</p></div>
             </div>
-
             <a href="{{ url_for('admin_logout') }}" class="admin-logout-link">
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="M10 17l5-5-5-5M15 12H3"/>
-                    <path d="M12 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-6"/>
-                </svg>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 17l5-5-5-5M15 12H3"/><path d="M12 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-6"/></svg>
                 <span>Logout</span>
             </a>
         </div>
     </aside>
 
     <main class="admin-main-panel">
-
         <header class="admin-topbar">
-            <button type="button" class="admin-icon-button admin-menu-button"
-                    id="adminMenuButton" aria-label="Buka menu"
-                    aria-controls="adminSidebar" aria-expanded="false">
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="M4 6h16M4 12h16M4 18h16"/>
-                </svg>
+            <button type="button" class="admin-icon-button admin-menu-button" id="adminMenuButton" aria-label="Buka menu" aria-controls="adminSidebar" aria-expanded="false">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
             </button>
-
             <div class="admin-topbar-heading">
                 <span class="admin-topbar-eyebrow">ADMINISTRASI</span>
-                <span class="admin-topbar-title">Dashboard Admin</span>
+                <span class="admin-topbar-title" id="topbarTitle">Ringkasan Knowledge Base</span>
             </div>
-
             <div class="admin-topbar-right">
-                <div class="admin-status">
-                    <span class="admin-status-dot"></span>
-                    <span>Admin</span>
-                </div>
+                <div class="admin-status"><span class="admin-status-dot"></span><span>{{ current_user.email }}</span></div>
             </div>
         </header>
 
-        <section class="admin-content" id="knowledgeBase">
-
-            <div class="admin-page-heading">
-                <div>
-                    <div class="admin-breadcrumb">
-                        Dashboard <span>/</span> Knowledge Base
-                    </div>
-                    <h1>Kelola Knowledge Base</h1>
-                    <p>
-                        Tambahkan dokumen PDF agar chatbot memiliki sumber
-                        pengetahuan yang relevan untuk menjawab pertanyaan.
-                    </p>
-                </div>
-
-                <div class="admin-heading-icon" aria-hidden="true">
-                    <svg viewBox="0 0 24 24">
-                        <path d="M5 3.5h10l4 4V21H5a2 2 0 0 1-2-2V5.5a2 2 0 0 1 2-2z"/>
-                        <path d="M14 3.5V8h5M7 12h10M7 16h7"/>
-                    </svg>
-                </div>
-            </div>
-
-            {% with messages = get_flashed_messages(with_categories=true) %}
-                {% if messages %}
-                    <div class="admin-flash-messages" role="status" aria-live="polite">
-                        {% for category, message in messages %}
-                            <div class="admin-flash-message {{ category }}">
-                                <span class="admin-flash-icon" aria-hidden="true">
-                                    {% if category == 'error' or category == 'danger' %}
-                                        !
-                                    {% else %}
-                                        ✓
-                                    {% endif %}
-                                </span>
-                                <span>{{ message }}</span>
-                            </div>
-                        {% endfor %}
-                    </div>
-                {% endif %}
-            {% endwith %}
-
-            <div class="admin-stats-grid">
-                <article class="admin-stat-card">
-                    <div class="admin-stat-icon purple">
-                        <svg viewBox="0 0 24 24" aria-hidden="true">
-                            <path d="M5 3.5h10l4 4V21H5a2 2 0 0 1-2-2V5.5a2 2 0 0 1 2-2z"/>
-                            <path d="M14 3.5V8h5M7 12h10M7 16h7"/>
-                        </svg>
-                    </div>
+        <div class="admin-content ak-content">
+            <!-- RINGKASAN -->
+            <section class="ak-view is-active" data-view-panel="overview">
+                <div class="admin-page-heading">
                     <div>
-                        <div class="admin-stat-label">Jenis dokumen</div>
-                        <div class="admin-stat-value">PDF</div>
-                        <div class="admin-stat-description">Format yang didukung</div>
+                        <div class="admin-breadcrumb">Dashboard <span>/</span> Ringkasan</div>
+                        <h1>Knowledge Base</h1>
+                        <p>Pantau isi database SQLite V2 dan kelola data pengetahuan yang digunakan chatbot.</p>
                     </div>
-                </article>
-
-                <article class="admin-stat-card">
-                    <div class="admin-stat-icon blue">
-                        <svg viewBox="0 0 24 24" aria-hidden="true">
-                            <path d="M12 3v12M7 10l5 5 5-5"/>
-                            <path d="M5 16v4h14v-4"/>
-                        </svg>
-                    </div>
-                    <div>
-                        <div class="admin-stat-label">Proses dokumen</div>
-                        <div class="admin-stat-value">Ingest</div>
-                        <div class="admin-stat-description">Ekstraksi dan indeks pengetahuan</div>
-                    </div>
-                </article>
-            </div>
-
-            <section class="admin-card">
-                <div class="admin-card-header">
-                    <div class="admin-card-heading">
-                        <div class="admin-card-icon">
-                            <svg viewBox="0 0 24 24" aria-hidden="true">
-                                <path d="M12 16V4M7 9l5-5 5 5"/>
-                                <path d="M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/>
-                            </svg>
-                        </div>
-                        <div>
-                            <h2>Upload Dokumen Baru</h2>
-                            <p>Unggah PDF untuk diproses ke dalam Knowledge Base.</p>
-                        </div>
-                    </div>
-                    <span class="admin-format-badge">PDF</span>
+                    <div class="admin-heading-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 4h16v16H4zM8 8h8M8 12h8M8 16h4"/></svg></div>
                 </div>
 
-                <form id="uploadForm"
-                      method="POST"
-                      action="{{ url_for('admin_upload_dokumen') }}"
-                      enctype="multipart/form-data"
-                      class="admin-upload-form">
+                <div class="ak-db-banner">
+                    <div class="ak-db-mark">DB</div>
+                    <div class="ak-db-copy"><strong>Database aktif</strong><code id="databasePath">Memuat lokasi database…</code></div>
+                    <button type="button" class="ak-button ak-button-light" id="refreshAllButton">Refresh data</button>
+                </div>
 
-                    <label for="document" class="admin-field-label">
-                        Pilih dokumen PDF
-                    </label>
+                <div class="ak-stats-grid" id="statsGrid" aria-live="polite">
+                    <article class="ak-stat-card"><span class="ak-stat-label">Dokumen PDF</span><strong class="ak-stat-number">—</strong><span class="ak-stat-hint">Terdaftar di SQLite</span></article>
+                    <article class="ak-stat-card"><span class="ak-stat-label">Heading</span><strong class="ak-stat-number">—</strong><span class="ak-stat-hint">Master Heading</span></article>
+                    <article class="ak-stat-card"><span class="ak-stat-label">Subheading</span><strong class="ak-stat-number">—</strong><span class="ak-stat-hint">Master Subheading</span></article>
+                    <article class="ak-stat-card"><span class="ak-stat-label">Chunks</span><strong class="ak-stat-number">—</strong><span class="ak-stat-hint">Konten hasil ekstraksi</span></article>
+                    <article class="ak-stat-card"><span class="ak-stat-label">Embeddings</span><strong class="ak-stat-number">—</strong><span class="ak-stat-hint">Seluruh tabel embedding</span></article>
+                    <article class="ak-stat-card"><span class="ak-stat-label">Audit log</span><strong class="ak-stat-number">—</strong><span class="ak-stat-hint">Riwayat perubahan</span></article>
+                </div>
 
-                    <label for="document" class="admin-dropzone" id="dropzone">
-                        <div class="admin-upload-icon">
-                            <svg viewBox="0 0 24 24" aria-hidden="true">
-                                <path d="M12 16V4M7 9l5-5 5 5"/>
-                                <path d="M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/>
-                            </svg>
-                        </div>
-
-                        <strong id="filePrompt">Klik untuk memilih file PDF</strong>
-                        <span>Format PDF · Pilih satu dokumen</span>
-
-                        <div class="admin-selected-file" id="selectedFile"
-                             aria-live="polite">
-                            Belum ada file dipilih
-                        </div>
-                    </label>
-
-                    <input type="file"
-                           id="document"
-                           name="document"
-                           accept=".pdf,application/pdf"
-                           required>
-
-                    <div class="admin-upload-hint">
-                        <svg viewBox="0 0 24 24" aria-hidden="true">
-                            <circle cx="12" cy="12" r="9"/>
-                            <path d="M12 11v5M12 8h.01"/>
-                        </svg>
-                        Pastikan dokumen benar dan dapat dibaca sebelum diunggah.
-                    </div>
-
-                    <button type="submit" id="uploadButton"
-                            class="admin-upload-button">
-                        <svg viewBox="0 0 24 24" aria-hidden="true">
-                            <path d="M12 16V4M7 9l5-5 5 5"/>
-                            <path d="M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/>
-                        </svg>
-                        <span>Upload &amp; Ingest ke Knowledge Base</span>
-                    </button>
-                </form>
+                <section class="admin-card ak-card">
+                    <div class="admin-card-header"><div class="admin-card-heading"><div class="admin-card-icon"><svg viewBox="0 0 24 24"><path d="M5 3h10l4 4v14H5zM14 3v5h5M8 12h8M8 16h8"/></svg></div><div><h2>Dokumen terdaftar</h2><p>Daftar file sumber dan jumlah data turunannya.</p></div></div><button type="button" class="ak-text-button" data-open-view="editor">Buka pengelola data →</button></div>
+                    <div class="ak-table-wrap"><table class="ak-table"><thead><tr><th>Nama dokumen</th><th>Status</th><th>Heading</th><th>Subheading</th><th>Chunk</th><th></th></tr></thead><tbody id="overviewDocuments"><tr><td colspan="6" class="ak-empty">Memuat dokumen…</td></tr></tbody></table></div>
+                </section>
+                <div class="ak-note"><strong>Catatan pengelolaan</strong><p>Perbaikan isi chunk akan menghapus embedding lama untuk chunk tersebut. Embedding harus dibuat ulang sebelum chunk yang diperbaiki digunakan pada retrieval.</p></div>
             </section>
 
-            <section class="admin-process-card">
-                <div class="admin-process-icon">
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M12 3v18M3 12h18"/>
-                        <circle cx="12" cy="12" r="8"/>
-                    </svg>
+            <!-- EDITOR / PERBAIKAN DATA -->
+            <section class="ak-view" data-view-panel="editor">
+                <div class="admin-page-heading">
+                    <div><div class="admin-breadcrumb">Dashboard <span>/</span> Perbaikan Data</div><h1>Perbaikan Data</h1><p>Pilih dokumen, telusuri Heading dan Subheading, lalu koreksi isi chunk yang tersimpan di SQLite.</p></div>
+                    <div class="admin-heading-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 4h16v16H4zM8 8h8M8 12h8M8 16h4"/></svg></div>
                 </div>
-                <div>
-                    <h3>Bagaimana proses ingest bekerja?</h3>
-                    <p>
-                        Dokumen yang diunggah akan diteruskan ke proses backend
-                        untuk diekstrak dan ditambahkan ke indeks pengetahuan,
-                        sesuai pipeline yang diterapkan pada aplikasi.
-                    </p>
+
+                <div class="ak-editor-toolbar">
+                    <label class="ak-field"><span>Pilih dokumen PDF</span><select id="documentSelect"><option value="">Pilih dokumen…</option></select></label>
+                    <label class="ak-field ak-search-field"><span>Cari isi / Heading / Subheading</span><input type="search" id="chunkSearch" placeholder="Contoh: persyaratan KITAS"></label>
+                    <button type="button" class="ak-button ak-button-primary" id="searchChunksButton">Cari</button>
                 </div>
+
+                <div class="ak-workspace">
+                    <aside class="ak-structure-panel">
+                        <div class="ak-panel-heading"><div><strong>Struktur dokumen</strong><span id="structureCaption">Pilih dokumen untuk memulai</span></div><span class="ak-panel-count" id="structureCount">—</span></div>
+                        <div id="structureTree" class="ak-tree"><div class="ak-empty-state">Pilih dokumen PDF untuk melihat Heading dan Subheading.</div></div>
+                    </aside>
+                    <section class="ak-chunk-panel">
+                        <div class="ak-panel-heading"><div><strong>Daftar chunk</strong><span id="chunkCaption">Pilih Subheading dari panel kiri</span></div><span class="ak-panel-count" id="chunkCount">0</span></div>
+                        <div id="chunkList" class="ak-chunk-list"><div class="ak-empty-state">Chunk akan ditampilkan di sini.</div></div>
+                        <div class="ak-pagination"><span id="chunkPaginationInfo">—</span><div><button type="button" class="ak-button ak-button-light ak-button-small" id="prevChunksButton" disabled>Sebelumnya</button><button type="button" class="ak-button ak-button-light ak-button-small" id="nextChunksButton" disabled>Berikutnya</button></div></div>
+                    </section>
+                </div>
+
+                <div class="ak-note ak-note-warning"><strong>Perhatian sebelum menyimpan</strong><p>Mengubah teks chunk akan menginvalidasi embedding lama milik chunk tersebut. Perubahan nama Heading/Subheading berdampak pada seluruh dokumen yang memakai master data yang sama.</p></div>
             </section>
 
-        </section>
+            <!-- UPLOAD EXISTING -->
+            <section class="ak-view" data-view-panel="upload">
+                <div class="admin-page-heading"><div><div class="admin-breadcrumb">Dashboard <span>/</span> Upload Dokumen</div><h1>Perbarui Dokumen Induk</h1><p>Unggah PDF berisi bagian tertentu. Sistem hanya memperbarui Heading/Subheading yang ditemukan dan mempertahankan bagian lainnya.</p></div><div class="admin-heading-icon"><svg viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M5 14v5h14v-5"/></svg></div></div>
+                <section class="admin-card ak-card">
+                    <div class="admin-card-header"><div class="admin-card-heading"><div class="admin-card-icon"><svg viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/></svg></div><div><h2>Upload PDF untuk Partial Update</h2><p>PDF ini hanya menjadi sumber perubahan, bukan dokumen baru di Knowledge Base.</p></div></div><span class="admin-format-badge">PDF</span></div>
+                    <form id="uploadForm" method="POST" action="{{ url_for('admin_kb.partial_update') }}" enctype="multipart/form-data" class="admin-upload-form">
+                        <label for="document" class="admin-field-label">Pilih dokumen PDF</label>
+                        <label for="document" class="admin-dropzone" id="dropzone"><div class="admin-upload-icon"><svg viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M5 14v5h14v-5"/></svg></div><strong id="filePrompt">Klik untuk memilih file PDF</strong><span>Format PDF · Pilih satu dokumen</span><div class="admin-selected-file" id="selectedFile" aria-live="polite">Belum ada file dipilih</div></label>
+                        <input type="file" id="document" name="document" accept=".pdf,application/pdf" required>
+                        <div class="admin-upload-hint"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>Pastikan dokumen benar dan dapat dibaca sebelum diunggah.</div>
+                        <button type="submit" id="uploadButton" class="admin-upload-button"><svg viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M5 14v5h14v-5"/></svg><span>Terapkan Update ke Dokumen Induk</span></button>
+                    </form>
+                </section>
+                <div class="ak-note ak-note-warning"><strong>Aturan update</strong><p>PDF yang diunggah diproses sebagai patch. Hanya pasangan Heading/Subheading yang ditemukan yang diperbarui. Bagian lain tetap dipertahankan, file PDF update tidak didaftarkan sebagai dokumen baru, dan dokumen induk tetap satu.</p></div>
+            </section>
+
+            <!-- AUDIT LOG -->
+            <section class="ak-view" data-view-panel="audit">
+                <div class="admin-page-heading"><div><div class="admin-breadcrumb">Dashboard <span>/</span> Riwayat Perubahan</div><h1>Riwayat Perubahan</h1><p>Catatan append-only untuk perubahan data Knowledge Base.</p></div><div class="admin-heading-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div></div>
+                <section class="admin-card ak-card"><div class="admin-card-header"><div class="admin-card-heading"><div class="admin-card-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div><div><h2>Audit log</h2><p>Aktivitas terbaru admin dan sistem.</p></div></div><button type="button" class="ak-button ak-button-light" id="refreshAuditButton">Refresh</button></div>
+                    <div class="ak-table-wrap"><table class="ak-table"><thead><tr><th>Waktu</th><th>Pelaku</th><th>Aksi</th><th>Entitas</th><th>Deskripsi</th></tr></thead><tbody id="auditRows"><tr><td colspan="5" class="ak-empty">Memuat riwayat…</td></tr></tbody></table></div>
+                </section>
+            </section>
+        </div>
     </main>
 </div>
 
-<!-- OVERLAY PROSES INGEST -->
-<div id="ingestLoading" class="ingest-loading"
-     role="dialog" aria-modal="true"
-     aria-labelledby="ingestLoadingTitle"
-     aria-describedby="ingestLoadingDescription">
+<!-- Dialog edit chunk -->
+<dialog class="ak-dialog" id="chunkEditorDialog" aria-labelledby="chunkEditorTitle">
+    <form method="dialog" class="ak-dialog-card" id="chunkEditorForm">
+        <div class="ak-dialog-header"><div><span class="ak-dialog-eyebrow">EDITOR KONTEN</span><h2 id="chunkEditorTitle">Perbaiki isi chunk</h2><p id="chunkEditorContext">—</p></div><button type="button" class="ak-dialog-close" id="closeChunkEditor" aria-label="Tutup">×</button></div>
+        <label class="ak-field"><span>Isi chunk</span><textarea id="chunkText" rows="10" maxlength="100000" required></textarea></label>
+        <div class="ak-dialog-warning"><strong>Embedding akan diinvalidasi</strong><span>Setelah teks disimpan, vector lama dihapus karena tidak lagi mewakili isi chunk yang baru.</span></div>
+        <div class="ak-dialog-actions"><button type="button" class="ak-button ak-button-light" id="cancelChunkEdit">Batal</button><button type="button" class="ak-button ak-button-primary" id="saveChunkButton">Simpan perubahan</button></div>
+    </form>
+</dialog>
 
-    <div class="ingest-loading-box">
-        <lottie-player
-            src="https://assets10.lottiefiles.com/packages/lf20_usmfx6bp.json"
-            background="transparent"
-            speed="1"
-            loop
-            autoplay>
-        </lottie-player>
-
-        <h3 id="ingestLoadingTitle">Sedang memproses dokumen...</h3>
-
-        <p id="ingestLoadingDescription">
-            PDF sedang diproses dan dimasukkan ke Knowledge Base.
-        </p>
-
-        <span>Mohon tunggu dan jangan tutup halaman ini.</span>
-    </div>
+<div id="ingestLoading" class="ingest-loading" role="dialog" aria-modal="true" aria-labelledby="ingestLoadingTitle" aria-describedby="ingestLoadingDescription">
+    <div class="ingest-loading-box"><div class="ak-spinner"></div><h3 id="ingestLoadingTitle">Sedang memproses dokumen...</h3><p id="ingestLoadingDescription">PDF sedang diproses dan dimasukkan ke Knowledge Base.</p><span>Mohon tunggu dan jangan tutup halaman ini.</span></div>
 </div>
 
 <script src="{{ url_for('static', filename='js/admin.js') }}" defer></script>
-
+<script src="{{ url_for('static', filename='js/admin-knowledge.js') }}" defer></script>
 <script>
 (() => {
     const input = document.getElementById("document");
     const selectedFile = document.getElementById("selectedFile");
     const filePrompt = document.getElementById("filePrompt");
     const dropzone = document.getElementById("dropzone");
-
-    if (!input || !selectedFile) return;
-
-    input.addEventListener("change", () => {
+    input?.addEventListener("change", () => {
         const file = input.files && input.files[0];
-
         if (!file) {
-            selectedFile.textContent = "Belum ada file dipilih";
-            filePrompt.textContent = "Klik untuk memilih file PDF";
+            if (selectedFile) selectedFile.textContent = "Belum ada file dipilih";
+            if (filePrompt) filePrompt.textContent = "Klik untuk memilih file PDF";
             dropzone?.classList.remove("has-file");
             return;
         }
-
-        selectedFile.textContent =
-            `${file.name} · ${(file.size / (1024 * 1024)).toFixed(2)} MB`;
-        filePrompt.textContent = "Dokumen siap diunggah";
+        if (selectedFile) selectedFile.textContent = `${file.name} · ${(file.size / (1024 * 1024)).toFixed(2)} MB`;
+        if (filePrompt) filePrompt.textContent = "Dokumen siap diunggah";
         dropzone?.classList.add("has-file");
     });
-
     const app = document.getElementById("adminApp");
     const menuButton = document.getElementById("adminMenuButton");
     const closeButton = document.getElementById("adminSidebarClose");
     const overlay = document.getElementById("adminSidebarOverlay");
     const breakpoint = window.matchMedia("(min-width: 901px)");
-
-    function closeMenu() {
-        app?.classList.remove("admin-sidebar-open");
-        menuButton?.setAttribute("aria-expanded", "false");
-    }
-
-    menuButton?.addEventListener("click", () => {
-        const opened = app?.classList.toggle("admin-sidebar-open");
-        menuButton.setAttribute("aria-expanded", String(Boolean(opened)));
-    });
-
+    function closeMenu() { app?.classList.remove("admin-sidebar-open"); menuButton?.setAttribute("aria-expanded", "false"); }
+    menuButton?.addEventListener("click", () => { const opened = app?.classList.toggle("admin-sidebar-open"); menuButton?.setAttribute("aria-expanded", String(Boolean(opened))); });
     closeButton?.addEventListener("click", closeMenu);
     overlay?.addEventListener("click", closeMenu);
-
-    document.addEventListener("keydown", (event) => {
-        if (event.key === "Escape") closeMenu();
-    });
-
-    breakpoint.addEventListener("change", (event) => {
-        if (event.matches) closeMenu();
-    });
+    document.addEventListener("keydown", event => { if (event.key === "Escape") closeMenu(); });
+    breakpoint.addEventListener("change", event => { if (event.matches) closeMenu(); });
 })();
 </script>
-
 </body>
 </html>

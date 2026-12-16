@@ -1,0 +1,34 @@
+{
+  "export_version": 1,
+  "exported_at": "2026-12-16T02:23:07+00:00",
+  "chroma_path": "C:\\Users\\IT\\Documents\\KanimChat\\data\\chroma_db",
+  "generation": "2789acd0e00d",
+  "chunk_collection": "knowledge_chunks__g_2789acd0e00d",
+  "metadata_collection": "knowledge_headings__g_2789acd0e00d",
+  "counts": {
+    "chunks": 334,
+    "metadata": 3057
+  },
+  "dimensions": {
+    "chunks": 3072,
+    "metadata": 3072
+  },
+  "files": {
+    "chunks.jsonl": {
+      "size_bytes": 502598,
+      "sha256": "be6ff27d601a3e948ad1aaa0a7c9542d190a21abb95fa3ffd963a2f2f178ee4b"
+    },
+    "chunks_embeddings.npy": {
+      "size_bytes": 4104320,
+      "sha256": "8a3e878a88cad4df6cc93178cc9296f6933d9b4e77161a2bf7aefed24caa1918"
+    },
+    "metadata.jsonl": {
+      "size_bytes": 2139545,
+      "sha256": "bfb6fbcda37cf392f582c5554ddc882353536319e9c11dfa72dad6c86cb1b85f"
+    },
+    "metadata_embeddings.npy": {
+      "size_bytes": 37564544,
+      "sha256": "a18167d2e2b306465bf4193da97f12ebea49c7c0eb59297e887b47b005f31eb3"
+    }
+  }
+}

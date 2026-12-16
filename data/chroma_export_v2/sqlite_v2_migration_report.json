@@ -1,0 +1,41 @@
+{
+  "database": "C:\\Users\\IT\\Documents\\KanimChat\\data\\Knowladge_base\\knowledge_base.sqlite3",
+  "backup": "C:\\Users\\IT\\Documents\\KanimChat\\data\\Knowladge_base\\backups\\knowledge_base_before_chroma_migration_20261216_104620.sqlite3",
+  "generation": "2789acd0e00d",
+  "embedding_model_label": "LEGACY_CHROMA_UNVERIFIED",
+  "embedding_model_verified_by_operator": false,
+  "embedding_model_provenance": "not-verifiable-from-legacy-chroma-metadata",
+  "missing_pdf_files": 0,
+  "integrity_check": "ok",
+  "foreign_key_errors": 0,
+  "expected_counts": {
+    "documents": 3,
+    "headings": 17,
+    "document_headings": 21,
+    "subheadings": 282,
+    "document_subheadings": 285,
+    "chunks": 334,
+    "chunk_embeddings": 334,
+    "aliases": 2758,
+    "heading_embeddings": 17,
+    "subheading_embeddings": 282,
+    "alias_embeddings": 2758,
+    "ingestion_batches": 3
+  },
+  "actual_counts": {
+    "documents": 3,
+    "headings": 17,
+    "document_headings": 21,
+    "subheadings": 282,
+    "document_subheadings": 285,
+    "chunks": 334,
+    "chunk_embeddings": 334,
+    "aliases": 2758,
+    "heading_embeddings": 17,
+    "subheading_embeddings": 282,
+    "alias_embeddings": 2758,
+    "ingestion_batches": 3,
+    "audit_logs": 7095
+  },
+  "audit_log_count": 7095
+}

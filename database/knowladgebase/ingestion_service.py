@@ -913,6 +913,8 @@ class SQLiteKnowledgeBaseIngestionService:
         batch_id: str,
         actor: AuditActor,
         embedding_model: str,
+        partial_update: bool = False,
+        summary_extra: dict[str, Any] | None = None,
     ) -> dict[str, int]:
         now = utc_now()
         document_id = document["document_id"]
@@ -1039,18 +1041,20 @@ class SQLiteKnowledgeBaseIngestionService:
                     description=f"Membuat master Subheading '{sub_text}' di bawah Heading {heading_id}.",
                 )
 
-        # Move old order values out of the target range to avoid UNIQUE collisions.
-        conn.execute(
-            "UPDATE document_headings SET display_order=display_order+1000000 WHERE document_id=?",
-            (document_id,),
-        )
-        conn.execute(
-            """UPDATE document_subheadings SET display_order=display_order+1000000
-               WHERE document_heading_id IN (
-                   SELECT document_heading_id FROM document_headings WHERE document_id=?
-               )""",
-            (document_id,),
-        )
+        # Full re-ingestion rebuilds order values. Partial updates preserve all
+        # existing order values and append only genuinely new occurrences.
+        if not partial_update:
+            conn.execute(
+                "UPDATE document_headings SET display_order=display_order+1000000 WHERE document_id=?",
+                (document_id,),
+            )
+            conn.execute(
+                """UPDATE document_subheadings SET display_order=display_order+1000000
+                   WHERE document_heading_id IN (
+                       SELECT document_heading_id FROM document_headings WHERE document_id=?
+                   )""",
+                (document_id,),
+            )
 
         desired_heading_ids = {item["document_heading_id"] for item in plan["document_headings"]}
         desired_sub_ids = {item["document_subheading_id"] for item in plan["document_subheadings"]}
@@ -1205,13 +1209,27 @@ class SQLiteKnowledgeBaseIngestionService:
 
         # Upsert chunks and their vectors only for this document's section occurrences.
         desired_chunk_ids = {item["chunk_id"] for item in plan["chunks"]}
-        existing_chunk_rows = conn.execute(
-            """SELECT c.* FROM chunks c
-               JOIN document_subheadings ds ON ds.document_subheading_id=c.document_subheading_id
-               JOIN document_headings dh ON dh.document_heading_id=ds.document_heading_id
-               WHERE dh.document_id=?""",
-            (document_id,),
-        ).fetchall()
+        if partial_update:
+            touched_subheading_ids = sorted({
+                item["document_subheading_id"]
+                for item in plan["document_subheadings"]
+            })
+            if touched_subheading_ids:
+                placeholders = ",".join("?" for _ in touched_subheading_ids)
+                existing_chunk_rows = conn.execute(
+                    f"SELECT * FROM chunks WHERE document_subheading_id IN ({placeholders})",
+                    touched_subheading_ids,
+                ).fetchall()
+            else:
+                existing_chunk_rows = []
+        else:
+            existing_chunk_rows = conn.execute(
+                """SELECT c.* FROM chunks c
+                   JOIN document_subheadings ds ON ds.document_subheading_id=c.document_subheading_id
+                   JOIN document_headings dh ON dh.document_heading_id=ds.document_heading_id
+                   WHERE dh.document_id=?""",
+                (document_id,),
+            ).fetchall()
         for old_chunk in existing_chunk_rows:
             if old_chunk["chunk_id"] not in desired_chunk_ids:
                 self._delete_chunk(
@@ -1302,47 +1320,50 @@ class SQLiteKnowledgeBaseIngestionService:
                 batch_id=batch_id,
             )
 
-        # Remove stale occurrences only from this PDF. The master rows remain shared.
-        for stale in conn.execute(
-            """SELECT ds.* FROM document_subheadings ds
-               JOIN document_headings dh ON dh.document_heading_id=ds.document_heading_id
-               WHERE dh.document_id=?""",
-            (document_id,),
-        ).fetchall():
-            if stale["document_subheading_id"] not in desired_sub_ids:
-                snapshot = dict(stale)
-                count = conn.execute(
-                    "SELECT COUNT(*) FROM chunks WHERE document_subheading_id=?",
-                    (stale["document_subheading_id"],),
-                ).fetchone()[0]
-                write_audit_log(
-                    conn, actor_id=actor.actor_id, actor_name=actor.name,
-                    actor_type=actor.actor_type, action="DELETE", entity_type="document_subheadings",
-                    entity_id=stale["document_subheading_id"], document_id=document_id, batch_id=batch_id,
-                    changed_fields=list(snapshot), old_values={**snapshot, "remaining_chunks": count}, new_values={},
-                    description="Menghapus kemunculan Subheading yang sudah tidak ada pada PDF versi terbaru.",
-                )
-                conn.execute(
-                    "DELETE FROM document_subheadings WHERE document_subheading_id=?",
-                    (stale["document_subheading_id"],),
-                )
+        # Full re-ingestion removes stale structure across this PDF.
+        # A partial update never removes a Heading/Subheading merely because
+        # that item was absent from the update fragment.
+        if not partial_update:
+            for stale in conn.execute(
+                """SELECT ds.* FROM document_subheadings ds
+                   JOIN document_headings dh ON dh.document_heading_id=ds.document_heading_id
+                   WHERE dh.document_id=?""",
+                (document_id,),
+            ).fetchall():
+                if stale["document_subheading_id"] not in desired_sub_ids:
+                    snapshot = dict(stale)
+                    count = conn.execute(
+                        "SELECT COUNT(*) FROM chunks WHERE document_subheading_id=?",
+                        (stale["document_subheading_id"],),
+                    ).fetchone()[0]
+                    write_audit_log(
+                        conn, actor_id=actor.actor_id, actor_name=actor.name,
+                        actor_type=actor.actor_type, action="DELETE", entity_type="document_subheadings",
+                        entity_id=stale["document_subheading_id"], document_id=document_id, batch_id=batch_id,
+                        changed_fields=list(snapshot), old_values={**snapshot, "remaining_chunks": count}, new_values={},
+                        description="Menghapus kemunculan Subheading yang sudah tidak ada pada PDF versi terbaru.",
+                    )
+                    conn.execute(
+                        "DELETE FROM document_subheadings WHERE document_subheading_id=?",
+                        (stale["document_subheading_id"],),
+                    )
 
-        for stale in conn.execute(
-            "SELECT * FROM document_headings WHERE document_id=?", (document_id,)
-        ).fetchall():
-            if stale["document_heading_id"] not in desired_heading_ids:
-                snapshot = dict(stale)
-                write_audit_log(
-                    conn, actor_id=actor.actor_id, actor_name=actor.name,
-                    actor_type=actor.actor_type, action="DELETE", entity_type="document_headings",
-                    entity_id=stale["document_heading_id"], document_id=document_id, batch_id=batch_id,
-                    changed_fields=list(snapshot), old_values=snapshot, new_values={},
-                    description="Menghapus kemunculan Heading yang sudah tidak ada pada PDF versi terbaru.",
-                )
-                conn.execute(
-                    "DELETE FROM document_headings WHERE document_heading_id=?",
-                    (stale["document_heading_id"],),
-                )
+            for stale in conn.execute(
+                "SELECT * FROM document_headings WHERE document_id=?", (document_id,)
+            ).fetchall():
+                if stale["document_heading_id"] not in desired_heading_ids:
+                    snapshot = dict(stale)
+                    write_audit_log(
+                        conn, actor_id=actor.actor_id, actor_name=actor.name,
+                        actor_type=actor.actor_type, action="DELETE", entity_type="document_headings",
+                        entity_id=stale["document_heading_id"], document_id=document_id, batch_id=batch_id,
+                        changed_fields=list(snapshot), old_values=snapshot, new_values={},
+                        description="Menghapus kemunculan Heading yang sudah tidak ada pada PDF versi terbaru.",
+                    )
+                    conn.execute(
+                        "DELETE FROM document_headings WHERE document_heading_id=?",
+                        (stale["document_heading_id"],),
+                    )
 
         # Finish batch in the same transaction as all KB mutations.
         batch = conn.execute(
@@ -1358,6 +1379,26 @@ class SQLiteKnowledgeBaseIngestionService:
             "chunks_unchanged": chunk_unchanged,
             "chunks_total": len(plan["chunks"]),
         }
+        if summary_extra:
+            summary.update(summary_extra)
+        if partial_update:
+            conn.execute(
+                "UPDATE documents SET updated_at=? WHERE document_id=?",
+                (utc_now(), document_id),
+            )
+            write_audit_log(
+                conn, actor_id=actor.actor_id, actor_name=actor.name,
+                actor_type=actor.actor_type, action="UPDATE",
+                entity_type="single_master_partial_update", entity_id=batch_id,
+                document_id=document_id, batch_id=batch_id,
+                changed_fields=list((summary_extra or {}).keys()),
+                old_values={}, new_values=(summary_extra or {}),
+                description=(
+                    "Partial update Knowledge Base diterapkan pada dokumen induk. "
+                    "Hanya pasangan Heading/Subheading yang dikirim yang disentuh; "
+                    "bagian lain dipertahankan."
+                ),
+            )
         new_batch = {
             "document_id": document_id,
             "status": "SUCCEEDED",

@@ -1,0 +1,26 @@
+PERUBAHAN WAJIB DI app.py (TANPA MENGGANTI SELURUH app.py)
+
+1. Tambahkan import ini di bagian import atas app.py:
+
+    from database.knowladgebase.admin_api import admin_kb_bp
+
+2. Cari bagian inisialisasi Flask-Login yang sudah ada:
+
+    login_manager = LoginManager()
+    login_manager.init_app(app)
+
+   Tepat setelah login_manager.init_app(app), tambahkan:
+
+    app.register_blueprint(admin_kb_bp)
+
+3. Jangan menghapus route yang sudah ada:
+   - /admin/login
+   - /admin/logout
+   - /adminpage
+   - /admin/upload-dokumen
+
+Blueprint baru memakai prefix:
+   /admin/api/knowledge-base
+
+Semua endpoint blueprint dilindungi @login_required dan membaca database dari
+KNOWLEDGE_DB_PATH di config.py, yaitu knowledge_base.sqlite3 yang sama.
