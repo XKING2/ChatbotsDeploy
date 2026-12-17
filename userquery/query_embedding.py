@@ -33,7 +33,8 @@ def create_query_embedding(query: str):
         component="create_query_embedding()",
     ):
         embedding_text = f"{QUERY_TASK_PREFIX} {normalized_query}"
-        terminal_detail("Jenis tugas", "Question answering - query")\n        terminal_detail("Task type API", "Default / tidak diisi; penanda tugas disertakan melalui prefix teks")
+        terminal_detail("Jenis tugas", "Question answering - query")
+        terminal_detail("Task type API", "Default / tidak diisi; penanda tugas disertakan melalui prefix teks")
         terminal_detail("Prefix tugas", QUERY_TASK_PREFIX)
         terminal_detail("Panjang teks ke model", f"{len(embedding_text)} karakter")
 
