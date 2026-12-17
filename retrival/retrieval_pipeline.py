@@ -304,7 +304,7 @@ class RetrievalPipeline:
                     "Subheading terpilih",
                     ", ".join(plan.get("facet_names") or []) or "-",
                 )
-                terminal_detail("Alasan scope", plan.get("resolution_reason"))
+                terminal_detail("Alasan scope", plan.get("resolution_reason_label") or plan.get("resolution_reason"))
                 if plan.get("scope_warning"):
                     terminal_note(
                         "Heading belum cukup meyakinkan; sistem menggunakan cakupan pencarian yang lebih luas.",
