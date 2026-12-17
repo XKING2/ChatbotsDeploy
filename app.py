@@ -16,6 +16,8 @@ Knowledge Base database at ``data/Knowladge_base/knowledge_base.sqlite3``.
 """
 from __future__ import annotations
 
+import logging
+import json
 import os
 import uuid
 from datetime import datetime, timezone
@@ -44,7 +46,13 @@ from werkzeug.security import check_password_hash
 import config
 from LLM.chatbot import ImmigrationChatbot
 from database.knowladgebase.admin_api import admin_kb_bp
-from models import Admin, Conversation, Message, db
+from database.knowladgebase.knowledge_base_db import (
+    DB_PATH as KNOWLEDGE_DB_PATH,
+    connect as connect_knowledge_db,
+)
+from models import (
+    Admin, Conversation, Message, SearchHistory, SearchHistoryHeading, db,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -54,6 +62,22 @@ from models import Admin, Conversation, Message, db
 WITA = ZoneInfo("Asia/Makassar")
 
 app = Flask(__name__)
+
+
+class _QuietAdminReadRequestFilter(logging.Filter):
+    """Hide successful read-only Knowledge Base GETs; keep writes and errors visible."""
+    def filter(self, record):
+        message = record.getMessage()
+        is_admin_read = '"GET /admin/api/knowledge-base/' in message
+        is_success = '" 200 ' in message
+        return not (is_admin_read and is_success)
+
+
+# Keep the terminal focused on processing reports, not repeated dashboard polling.
+_werkzeug_logger = logging.getLogger("werkzeug")
+if not any(isinstance(item, _QuietAdminReadRequestFilter) for item in _werkzeug_logger.filters):
+    _werkzeug_logger.addFilter(_QuietAdminReadRequestFilter())
+
 
 _DEFAULT_SECRET_KEY = "ganti-dengan-secret-key-acak"
 _secret_key = os.environ.get("FLASK_SECRET_KEY", "").strip()
@@ -93,6 +117,18 @@ with app.app_context():
     # Ini hanya membuat tabel database aplikasi dari models.py.
     # Bukan membuat atau mengganti Knowledge Base SQLite.
     db.create_all()
+
+    # KANIM_SEARCH_HISTORY_PRIMARY_RETRIEVAL_V2 DB_COLUMN_MIGRATION
+    # Add the column to existing application databases; Knowledge Base SQLite is untouched.
+    if "chat_search_history" in db.inspect(db.engine).get_table_names():
+        _search_history_columns = {
+            item["name"] for item in db.inspect(db.engine).get_columns("chat_search_history")
+        }
+        if "retrieved_content" not in _search_history_columns:
+            with db.engine.begin() as _connection:
+                _connection.exec_driver_sql(
+                    "ALTER TABLE chat_search_history ADD COLUMN retrieved_content TEXT NULL"
+                )
 
 
 # ---------------------------------------------------------------------------
@@ -185,6 +221,213 @@ def format_wita(value: datetime | None) -> str | None:
 
 def json_error(message: str, status_code: int):
     return jsonify({"success": False, "error": message}), status_code
+
+
+# KANIM_CHAT_SEARCH_HISTORY_PATCH_V1
+
+# KANIM_SEARCH_HISTORY_SELECTED_HEADING_ONLY_V1
+# KANIM_SEARCH_HISTORY_PRIMARY_RETRIEVAL_V2
+
+def collect_search_history_topics(result: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return exactly one primary Heading and one primary Subheading.
+
+    Values follow the same summary used by ImmigrationChatbot's terminal report:
+    analysis.heading, analysis.subheading, selected_headings and query_scope.
+    We do not build a list from all candidates or global-rescue chunks.
+    """
+    retrieval = result.get("retrieval") or {}
+    if not isinstance(retrieval, dict):
+        retrieval = {}
+    analysis = result.get("analysis") or {}
+    if not isinstance(analysis, dict):
+        analysis = {}
+    plan = retrieval.get("query_plan") or {}
+    if not isinstance(plan, dict):
+        plan = {}
+
+    scope = str(
+        result.get("query_scope")
+        or analysis.get("query_scope")
+        or retrieval.get("query_scope")
+        or plan.get("query_scope")
+        or ""
+    ).strip().lower()
+    found = bool(result.get("found"))
+
+    if scope == "global":
+        return [{
+            "heading_id": None,
+            "heading_name": "Global",
+            "subheadings": ["Global"],
+            "selected": True,
+            "retrieved": False,
+        }]
+
+    if not found:
+        return [{
+            "heading_id": None,
+            "heading_name": "Tidak ditemukan",
+            "subheadings": ["Tidak ditemukan"],
+            "selected": True,
+            "retrieved": False,
+        }]
+
+    heading_id = str(analysis.get("heading_id") or "").strip() or None
+    heading_name = str(analysis.get("heading") or "").strip()
+    subheading_id = str(analysis.get("subheading_id") or "").strip() or None
+    subheading_name = str(analysis.get("subheading") or "").strip()
+
+    # Multi-entity / older result compatibility: use only the first selected item.
+    if not heading_name:
+        selected = analysis.get("selected_headings") or []
+        if isinstance(selected, list) and selected:
+            first = selected[0]
+            if isinstance(first, dict):
+                heading_id = heading_id or str(first.get("heading_id") or "").strip() or None
+                heading_name = str(first.get("heading") or first.get("name") or "").strip()
+            else:
+                heading_name = str(first or "").strip()
+
+    if not heading_name:
+        entities = plan.get("entities") or []
+        if entities and isinstance(entities[0], dict):
+            heading_id = heading_id or str(entities[0].get("heading_id") or "").strip() or None
+            heading_name = str(entities[0].get("heading") or "").strip()
+
+    if not subheading_name:
+        facets = plan.get("facets") or []
+        selected_facet = None
+        for facet in facets:
+            if not isinstance(facet, dict):
+                continue
+            facet_heading_id = str(facet.get("heading_id") or "").strip()
+            if heading_id and facet_heading_id and facet_heading_id != heading_id:
+                continue
+            selected_facet = facet
+            break
+        if selected_facet:
+            subheading_id = subheading_id or str(selected_facet.get("subheading_id") or "").strip() or None
+            subheading_name = str(selected_facet.get("facet") or selected_facet.get("subheading") or "").strip()
+
+    chunks = [
+        item for item in (retrieval.get("relevant_chunks") or [])
+        if isinstance(item, dict) and item.get("type") == "chunk"
+    ]
+    best = retrieval.get("best_candidate") or {}
+    if isinstance(best, dict) and best.get("type") == "chunk":
+        chunks = [best] + [item for item in chunks if item.get("id") != best.get("id")]
+
+    # If semantic selection has no singular label (e.g. broad search), use the
+    # top retrieved Chunk's own Heading/Subheading. Still emit only one pair.
+    if not heading_name and chunks:
+        heading_name = str(chunks[0].get("heading") or "").strip()
+        heading_id = heading_id or str(chunks[0].get("heading_id") or "").strip() or None
+    if not subheading_name and chunks:
+        subheading_name = str(chunks[0].get("subheading") or "").strip()
+
+    return [{
+        "heading_id": heading_id,
+        "heading_name": heading_name or "Tidak ditentukan",
+        "subheadings": [subheading_name or "Tidak ditentukan"],
+        "selected": True,
+        "retrieved": bool(chunks),
+    }]
+
+
+def collect_search_history_content(result: dict[str, Any]) -> str | None:
+    """Return the top Chunk content that belongs to the selected Heading/Subheading."""
+    retrieval = result.get("retrieval") or {}
+    if not isinstance(retrieval, dict):
+        return None
+    if not bool(result.get("found")):
+        return None
+
+    analysis = result.get("analysis") or {}
+    if not isinstance(analysis, dict):
+        analysis = {}
+    scope = str(
+        result.get("query_scope")
+        or analysis.get("query_scope")
+        or retrieval.get("query_scope")
+        or ""
+    ).strip().lower()
+
+    best = retrieval.get("best_candidate") or {}
+    chunks = [
+        item for item in (retrieval.get("relevant_chunks") or [])
+        if isinstance(item, dict) and item.get("type") == "chunk"
+    ]
+    if isinstance(best, dict) and best.get("type") == "chunk":
+        chunks = [best] + [item for item in chunks if item.get("id") != best.get("id")]
+    if not chunks:
+        return None
+
+    # For Global, keep the single top-ranked Chunk across the whole KB.
+    if scope == "global":
+        value = chunks[0].get("content") or chunks[0].get("document")
+        return str(value).strip() if value else None
+
+    topics = collect_search_history_topics(result)
+    topic = topics[0] if topics else {}
+    heading_id = str(topic.get("heading_id") or "").strip()
+    heading_name = str(topic.get("heading_name") or "").strip().casefold()
+    subheading_name = str((topic.get("subheadings") or [""])[0] or "").strip().casefold()
+
+    # Prefer a Chunk that matches BOTH selected labels. Never display content
+    # from a different global-rescue heading as though it belonged to the match.
+    for item in chunks:
+        item_heading_id = str(item.get("heading_id") or "").strip()
+        item_heading = str(item.get("heading") or "").strip().casefold()
+        item_subheading = str(item.get("subheading") or "").strip().casefold()
+        heading_matches = (
+            (heading_id and item_heading_id == heading_id)
+            or (heading_name and item_heading == heading_name)
+        )
+        subheading_matches = subheading_name and item_subheading == subheading_name
+        if heading_matches and subheading_matches:
+            value = item.get("content") or item.get("document")
+            return str(value).strip() if value else None
+
+    # If selection came directly from the top Chunk (broad scope), exact match
+    # is still enforced against the single pair stored above.
+    return None
+
+def _search_history_row(message: Message, conversation: Conversation, record: SearchHistory | None) -> dict[str, Any]:
+    topics: list[dict[str, Any]] = []
+    if record is not None:
+        for topic in record.headings:
+            try:
+                subheadings = json.loads(topic.subheading_names or "[]")
+            except (TypeError, ValueError):
+                subheadings = []
+            if not isinstance(subheadings, list):
+                subheadings = []
+            topics.append({
+                "heading_id": topic.heading_id,
+                "heading_name": topic.heading_name,
+                "subheadings": [str(item) for item in subheadings],
+                "selected": bool(topic.selected),
+                "retrieved": bool(topic.retrieved),
+            })
+
+    session_id = str(conversation.session_id or "")
+    created_at = message.created_at
+    if created_at is not None and created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=timezone.utc)
+    return {
+        "id": message.id,
+        "created_at": created_at.isoformat() if created_at else None,
+        "time": format_wita(message.created_at),
+        "visitor": f"Pengunjung #{session_id[:6].upper()}" if session_id else "Pengunjung",
+        "question": message.content,
+        "effective_question": record.effective_question if record else None,
+        "query_scope": record.query_scope if record else None,
+        "status": record.status if record else "legacy",
+        "found": bool(record.found) if record else None,
+        "legacy": record is None,
+        "headings": topics,
+        "retrieved_content": record.retrieved_content if record else None,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -286,6 +529,16 @@ def chat():
             content=question,
         )
         db.session.add(user_message)
+        db.session.flush()
+        search_history = SearchHistory(
+            user_message_id=user_message.id,
+            conversation_id=conversation.id,
+            session_id=session_id,
+            created_at=user_message.created_at or datetime.utcnow(),
+            status="processing",
+            found=False,
+        )
+        db.session.add(search_history)
         db.session.commit()
 
     except Exception:
@@ -324,9 +577,15 @@ def chat():
 
     except Exception:
         app.logger.exception("Gagal memproses pertanyaan chatbot.")
-        # The user message is already committed so it remains visible in the
-        # conversation history. No bot message is created for a failed answer.
+        # The original user question remains visible and its search is marked failed.
         db.session.rollback()
+        try:
+            search_history.status = "error"
+            search_history.found = False
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            app.logger.exception("Gagal mencatat status pencarian yang gagal.")
         return json_error(
             "Terjadi kesalahan saat memproses pertanyaan. Silakan coba kembali.",
             500,
@@ -336,6 +595,21 @@ def chat():
     try:
         conversation.last_entity = entity if found else None
         conversation.last_question = effective_question
+
+        search_history.effective_question = effective_question
+        search_history.query_scope = str(result.get("query_scope") or "")[:40] or None
+        search_history.status = str(result.get("status") or ("found" if found else "not_found"))[:40]
+        search_history.found = found
+        search_history.retrieved_content = collect_search_history_content(result)
+        search_history.headings.clear()
+        for topic in collect_search_history_topics(result):
+            search_history.headings.append(SearchHistoryHeading(
+                heading_id=topic["heading_id"],
+                heading_name=topic["heading_name"],
+                subheading_names=json.dumps(topic["subheadings"], ensure_ascii=False),
+                selected=topic["selected"],
+                retrieved=topic["retrieved"],
+            ))
 
         bot_message = Message(
             conversation_id=conversation.id,
@@ -358,6 +632,13 @@ def chat():
     except Exception:
         db.session.rollback()
         app.logger.exception("Gagal menyimpan jawaban chatbot.")
+        try:
+            search_history.status = "error"
+            search_history.found = False
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            app.logger.exception("Gagal mencatat status histori pencarian.")
         return json_error(
             "Jawaban berhasil diproses, tetapi gagal disimpan ke database.",
             500,
@@ -409,6 +690,153 @@ def get_conversation_messages(conversation_id: int):
     except Exception:
         app.logger.exception("Gagal mengambil pesan percakapan.")
         return json_error("Gagal mengambil pesan percakapan.", 500)
+
+
+
+
+# KANIM_CHAT_SEARCH_HISTORY_PATCH_V1
+@app.route("/admin/api/search-history/headings", methods=["GET"])
+@login_required
+def admin_search_history_headings():
+    """Return the current Heading master list for the admin filter."""
+    try:
+        conn = connect_knowledge_db(KNOWLEDGE_DB_PATH)
+        try:
+            rows = conn.execute(
+                "SELECT heading_id, heading_text FROM headings ORDER BY heading_text COLLATE NOCASE"
+            ).fetchall()
+        finally:
+            conn.close()
+        counts = {
+            row[0]: int(row[1])
+            for row in db.session.query(
+                SearchHistoryHeading.heading_id,
+                db.func.count(db.func.distinct(SearchHistoryHeading.search_history_id)),
+            )
+            .filter(SearchHistoryHeading.heading_id.isnot(None))
+            .group_by(SearchHistoryHeading.heading_id)
+            .all()
+        }
+        return jsonify({
+            "success": True,
+            "headings": [
+                {
+                    "heading_id": row["heading_id"],
+                    "heading_name": row["heading_text"],
+                    "search_count": counts.get(row["heading_id"], 0),
+                }
+                for row in rows
+            ],
+        })
+    except Exception:
+        app.logger.exception("Gagal memuat daftar Heading untuk histori pencarian.")
+        # Keep the page usable if the KB file is temporarily unavailable.
+        rows = (
+            db.session.query(
+                SearchHistoryHeading.heading_id,
+                SearchHistoryHeading.heading_name,
+                db.func.count(db.func.distinct(SearchHistoryHeading.search_history_id)),
+            )
+            .filter(SearchHistoryHeading.heading_id.isnot(None))
+            .group_by(SearchHistoryHeading.heading_id, SearchHistoryHeading.heading_name)
+            .order_by(SearchHistoryHeading.heading_name.asc())
+            .all()
+        )
+        return jsonify({
+            "success": True,
+            "headings": [
+                {"heading_id": row[0], "heading_name": row[1], "search_count": int(row[2])}
+                for row in rows
+            ],
+            "fallback": True,
+        })
+
+
+@app.route("/admin/api/search-history", methods=["GET"])
+@login_required
+def admin_search_history():
+    """Show anonymized user questions and their recorded retrieval headings."""
+    try:
+        limit = max(1, min(int(request.args.get("limit", 25)), 100))
+        offset = max(0, min(int(request.args.get("offset", 0)), 1_000_000))
+    except (TypeError, ValueError):
+        return jsonify({"success": False, "message": "Parameter halaman tidak valid."}), 400
+
+    heading_id = request.args.get("heading_id", "").strip()
+    result_filter = request.args.get("result", "all").strip().lower()
+    query_text = request.args.get("q", "").strip()
+
+    query = (
+        db.session.query(Message, Conversation, SearchHistory)
+        .join(Conversation, Message.conversation_id == Conversation.id)
+        .outerjoin(SearchHistory, SearchHistory.user_message_id == Message.id)
+        .filter(Message.role == "user")
+    )
+    if heading_id:
+        query = query.filter(
+            SearchHistory.headings.any(SearchHistoryHeading.heading_id == heading_id)
+        )
+    if query_text:
+        query = query.filter(Message.content.ilike(f"%{query_text}%"))
+    if result_filter == "found":
+        query = query.filter(SearchHistory.id.isnot(None), SearchHistory.found.is_(True))
+    elif result_filter == "not_found":
+        query = query.filter(
+            SearchHistory.id.isnot(None),
+            SearchHistory.status.in_(["not_found", "context_empty"]),
+        )
+    elif result_filter == "failed":
+        query = query.filter(
+            SearchHistory.id.isnot(None),
+            SearchHistory.status.in_(["error", "search_error", "embedding_failed", "understanding_error"]),
+        )
+    elif result_filter == "out_of_domain":
+        query = query.filter(SearchHistory.id.isnot(None), SearchHistory.status == "out_of_domain")
+    elif result_filter == "legacy":
+        query = query.filter(SearchHistory.id.is_(None))
+    elif result_filter not in {"", "all"}:
+        return jsonify({"success": False, "message": "Filter hasil tidak dikenal."}), 400
+
+    try:
+        total = query.count()
+        rows = (
+            query.order_by(Message.created_at.desc(), Message.id.desc())
+            .offset(offset)
+            .limit(limit)
+            .all()
+        )
+        records = [
+            _search_history_row(message, conversation, record)
+            for message, conversation, record in rows
+        ]
+        all_questions = Message.query.filter_by(role="user").count()
+        recorded = SearchHistory.query.count()
+        found_count = SearchHistory.query.filter_by(found=True).count()
+        not_found_count = SearchHistory.query.filter(
+            SearchHistory.status.in_(["not_found", "context_empty"])
+        ).count()
+        failed_count = SearchHistory.query.filter(
+            SearchHistory.status.in_(["error", "search_error", "embedding_failed", "understanding_error"])
+        ).count()
+        return jsonify({
+            "success": True,
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "records": records,
+            "stats": {
+                "total": all_questions,
+                "recorded": recorded,
+                "found": found_count,
+                "not_found": not_found_count,
+                "failed": failed_count,
+                "legacy": max(0, all_questions - recorded),
+            },
+        })
+    except Exception:
+        db.session.rollback()
+        app.logger.exception("Gagal mengambil histori pencarian chatbot.")
+        return jsonify({"success": False, "message": "Gagal mengambil histori pencarian."}), 500
 
 
 # ---------------------------------------------------------------------------

@@ -1,11 +1,18 @@
-"""Tests for the first SQLite V2 admin API iteration."""
+"""Deterministic tests for the SQLite V2 admin API.
+
+The Chunk edit endpoint now creates and stores a replacement embedding before
+committing edited text. These tests mock the embedding service so they never
+consume Gemini quota or depend on network/API availability.
+"""
 from __future__ import annotations
 
 import hashlib
 import sqlite3
+import struct
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from flask import Flask
 from flask_login import LoginManager, UserMixin
@@ -77,12 +84,14 @@ class AdminKnowledgeBaseApiTests(unittest.TestCase):
                    VALUES (?, ?, 1, 1, ?, ?, ?, ?, 2, 3, 'now', 'now')""",
                 ("CHK-1", "DOC-SUB-1", "Syarat lama.", retrieval, raw_hash, raw_hash),
             )
+            # Seed a deliberately old-model embedding. The edit must invalidate it
+            # and store one new vector for the edited retrieval_text.
             conn.execute(
                 """INSERT INTO chunk_embeddings
                    (chunk_id, embedding_model, task_type, vector, vector_dimension,
                     input_hash, created_at)
                    VALUES (?, ?, '', ?, 2, ?, 'now')""",
-                ("CHK-1", "legacy-model", sqlite3.Binary(b"\x00" * 8), raw_hash),
+                ("CHK-1", "legacy-model", sqlite3.Binary(struct.pack("<2f", 0.1, 0.2)), raw_hash),
             )
             conn.commit()
         finally:
@@ -113,29 +122,93 @@ class AdminKnowledgeBaseApiTests(unittest.TestCase):
         self.assertEqual(tree.json["headings"][0]["heading_text"], "Layanan KITAS")
         self.assertEqual(tree.json["headings"][0]["subheadings"][0]["chunk_count"], 1)
 
-    def test_update_chunk_invalidates_old_embedding_and_writes_audit(self):
-        response = self.client.put(
-            "/admin/api/knowledge-base/chunks/CHK-1",
-            json={"display_text": "Syarat terbaru."},
-        )
+    def test_update_chunk_replaces_old_embedding_and_writes_audit(self):
+        new_vector = struct.pack("<3f", 0.25, -0.5, 0.75)
+        with (
+            patch.object(admin_api, "_get_active_embedding_model", return_value="test-embedding-v1"),
+            patch.object(
+                admin_api,
+                "_create_embedding_vector",
+                return_value=("test-embedding-v1", "", new_vector, 3),
+            ) as create_vector,
+        ):
+            response = self.client.put(
+                "/admin/api/knowledge-base/chunks/CHK-1",
+                json={"display_text": "Syarat terbaru."},
+            )
+
         self.assertEqual(response.status_code, 200, response.json)
         self.assertEqual(response.json["invalidated_embeddings"], 1)
+        self.assertTrue(response.json["embedding_created"])
+        self.assertEqual(response.json["embedding_model"], "test-embedding-v1")
+        self.assertEqual(response.json["vector_dimension"], 3)
+        create_vector.assert_called_once()
 
         conn = sqlite3.connect(self.db_path)
         try:
             chunk = conn.execute(
-                "SELECT display_text, retrieval_text FROM chunks WHERE chunk_id='CHK-1'"
+                "SELECT display_text, retrieval_text, embedding_input_hash "
+                "FROM chunks WHERE chunk_id='CHK-1'"
             ).fetchone()
-            embedding_count = conn.execute(
-                "SELECT COUNT(*) FROM chunk_embeddings WHERE chunk_id='CHK-1'"
-            ).fetchone()[0]
-            audit_count = conn.execute(
+            embeddings = conn.execute(
+                """SELECT embedding_model, task_type, vector, vector_dimension, input_hash
+                   FROM chunk_embeddings WHERE chunk_id='CHK-1'"""
+            ).fetchall()
+            chunk_audit_count = conn.execute(
                 "SELECT COUNT(*) FROM audit_logs WHERE entity_type='chunks' AND entity_id='CHK-1'"
             ).fetchone()[0]
+            vector_audit = conn.execute(
+                """SELECT action, entity_id FROM audit_logs
+                   WHERE entity_type='chunk_embeddings' AND entity_id LIKE 'CHK-1::%'
+                   ORDER BY audit_id"""
+            ).fetchall()
+
             self.assertEqual(chunk[0], "Syarat terbaru.")
             self.assertTrue(chunk[1].endswith("Informasi:\nSyarat terbaru."))
-            self.assertEqual(embedding_count, 0)
-            self.assertEqual(audit_count, 1)
+            expected_hash = hashlib.sha256(chunk[1].encode("utf-8")).hexdigest()
+            self.assertEqual(chunk[2], expected_hash)
+
+            # Correct new behavior: old vector removed, current vector inserted.
+            self.assertEqual(len(embeddings), 1)
+            self.assertEqual(embeddings[0][0], "test-embedding-v1")
+            self.assertEqual(embeddings[0][1], "")
+            self.assertEqual(embeddings[0][2], new_vector)
+            self.assertEqual(embeddings[0][3], 3)
+            self.assertEqual(embeddings[0][4], expected_hash)
+
+            self.assertEqual(chunk_audit_count, 1)
+            actions = [(row[0], row[1]) for row in vector_audit]
+            self.assertIn(("DELETE", "CHK-1::legacy-model::"), actions)
+            self.assertIn(("CREATE", "CHK-1::test-embedding-v1::"), actions)
+        finally:
+            conn.close()
+
+    def test_embedding_failure_keeps_old_chunk_and_embedding(self):
+        with (
+            patch.object(admin_api, "_get_active_embedding_model", return_value="test-embedding-v1"),
+            patch.object(
+                admin_api,
+                "_create_embedding_vector",
+                side_effect=RuntimeError("simulated embedding failure"),
+            ),
+        ):
+            response = self.client.put(
+                "/admin/api/knowledge-base/chunks/CHK-1",
+                json={"display_text": "Teks yang gagal disimpan."},
+            )
+
+        self.assertEqual(response.status_code, 503)
+        conn = sqlite3.connect(self.db_path)
+        try:
+            display_text = conn.execute(
+                "SELECT display_text FROM chunks WHERE chunk_id='CHK-1'"
+            ).fetchone()[0]
+            old_embedding = conn.execute(
+                """SELECT COUNT(*) FROM chunk_embeddings
+                   WHERE chunk_id='CHK-1' AND embedding_model='legacy-model'"""
+            ).fetchone()[0]
+            self.assertEqual(display_text, "Syarat lama.")
+            self.assertEqual(old_embedding, 1)
         finally:
             conn.close()
 

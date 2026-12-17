@@ -61,3 +61,52 @@ class Message(db.Model):
             "content": self.content,
             "time": self.created_at.strftime("%H.%M"),
         }
+
+# KANIM_CHAT_SEARCH_HISTORY_PATCH_V1
+class SearchHistory(db.Model):
+    """One row for each user question sent to the chatbot."""
+    __tablename__ = "chat_search_history"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_message_id = db.Column(
+        db.Integer, db.ForeignKey("messages.id", ondelete="CASCADE"),
+        nullable=False, unique=True, index=True,
+    )
+    conversation_id = db.Column(
+        db.Integer, db.ForeignKey("conversations.id", ondelete="CASCADE"),
+        nullable=False, index=True,
+    )
+    session_id = db.Column(db.String(36), nullable=True, index=True)
+    effective_question = db.Column(db.Text, nullable=True)
+    query_scope = db.Column(db.String(40), nullable=True)
+    status = db.Column(db.String(40), nullable=False, default="processing", index=True)
+    found = db.Column(db.Boolean, nullable=False, default=False, index=True)
+    # KANIM_SEARCH_HISTORY_PRIMARY_RETRIEVAL_V2
+    retrieved_content = db.Column(db.Text, nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, index=True)
+
+    headings = db.relationship(
+        "SearchHistoryHeading",
+        backref="search_history",
+        cascade="all, delete-orphan",
+        order_by="SearchHistoryHeading.id",
+    )
+
+
+class SearchHistoryHeading(db.Model):
+    """Heading/Subheading evidence associated with one chatbot search."""
+    __tablename__ = "chat_search_history_headings"
+
+    id = db.Column(db.Integer, primary_key=True)
+    search_history_id = db.Column(
+        db.Integer,
+        db.ForeignKey("chat_search_history.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    heading_id = db.Column(db.String(128), nullable=True, index=True)
+    heading_name = db.Column(db.String(500), nullable=False)
+    subheading_names = db.Column(db.Text, nullable=False, default="[]")
+    selected = db.Column(db.Boolean, nullable=False, default=False)
+    retrieved = db.Column(db.Boolean, nullable=False, default=False)
+

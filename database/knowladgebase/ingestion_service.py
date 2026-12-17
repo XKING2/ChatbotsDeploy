@@ -14,6 +14,7 @@ import json
 import math
 import os
 import struct
+import time
 import uuid
 from collections import defaultdict
 from pathlib import Path
@@ -43,6 +44,13 @@ from .knowledge_base_repository import AuditActor
 
 TASK_TYPE = ""
 DEFAULT_CATEGORY = "Layanan Imigrasi"
+
+
+def _terminal_log(message: str, **details: Any) -> None:
+    timestamp = time.strftime("%H:%M:%S")
+    extra = " | ".join(f"{key}={value}" for key, value in details.items() if value is not None)
+    suffix = f" | {extra}" if extra else ""
+    print(f"[{timestamp}] [KB][SQLITE INGEST] {message}{suffix}", flush=True)
 
 
 def _normal(value: str) -> str:
@@ -642,7 +650,17 @@ class SQLiteKnowledgeBaseIngestionService:
         texts: list[str],
     ) -> None:
         if not missing:
+            _terminal_log("Tidak ada vector baru yang perlu dibuat; seluruh input cocok dengan cache/database.")
             return
+        target_counts: dict[str, int] = {}
+        for item in missing:
+            key = str(item.get("target") or "UNKNOWN")
+            target_counts[key] = target_counts.get(key, 0) + 1
+        _terminal_log(
+            "Memulai pembuatan embedding yang belum tersedia.",
+            vectors=len(missing), targets=target_counts, batch_size=self.embedding_batch_size,
+        )
+        embedding_started = time.perf_counter()
         if self.embedding_fn is None:
             raise RuntimeError("Fungsi embedding tidak tersedia.")
         vectors = self.embedding_fn(
@@ -661,6 +679,11 @@ class SQLiteKnowledgeBaseIngestionService:
             item["vector"] = [float(value) for value in vector]
         if len(dimensions) > 1:
             raise RuntimeError("Dimensi vector dalam satu batch tidak konsisten.")
+        _terminal_log(
+            "Pembuatan embedding selesai.", vectors=len(missing),
+            dimensions=sorted(dimensions),
+            elapsed_seconds=f"{time.perf_counter() - embedding_started:.2f}",
+        )
 
     def _audit_vector_delete(
         self,
@@ -1209,6 +1232,7 @@ class SQLiteKnowledgeBaseIngestionService:
 
         # Upsert chunks and their vectors only for this document's section occurrences.
         desired_chunk_ids = {item["chunk_id"] for item in plan["chunks"]}
+        chunk_deleted = 0
         if partial_update:
             touched_subheading_ids = sorted({
                 item["document_subheading_id"]
@@ -1236,6 +1260,7 @@ class SQLiteKnowledgeBaseIngestionService:
                     conn, old_chunk["chunk_id"], actor=actor,
                     document_id=document_id, batch_id=batch_id,
                 )
+                chunk_deleted += 1
 
         chunk_created = chunk_updated = chunk_unchanged = 0
         embedding_created = 0
@@ -1377,10 +1402,20 @@ class SQLiteKnowledgeBaseIngestionService:
             "chunks_created": chunk_created,
             "chunks_updated": chunk_updated,
             "chunks_unchanged": chunk_unchanged,
+            "chunks_deleted": chunk_deleted,
             "chunks_total": len(plan["chunks"]),
         }
         if summary_extra:
             summary.update(summary_extra)
+        _terminal_log(
+            "Ringkasan perubahan siap sebelum commit.",
+            mode="PARTIAL_UPDATE" if partial_update else "FULL_INGEST",
+            heading_occurrences=summary.get("headings"),
+            subheading_occurrences=summary.get("subheadings"),
+            chunks_created=chunk_created, chunks_updated=chunk_updated,
+            chunks_unchanged=chunk_unchanged, chunks_total=len(plan["chunks"]),
+            embeddings_requested=len(plan["chunks"]) + len(plan["metadata_inputs"]),
+        )
         if partial_update:
             conn.execute(
                 "UPDATE documents SET updated_at=? WHERE document_id=?",

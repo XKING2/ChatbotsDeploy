@@ -1737,3 +1737,9 @@ input:focus-visible {
         transition-duration: .01ms !important;
     }
 }
+
+
+/* KANIMCHAT CONSOLE REPORT PATCH */
+.ingest-loading { z-index: 100000 !important; }
+#swal2-container { z-index: 100010 !important; }
+body.ak-ingest-busy { overflow: hidden; }

@@ -7,9 +7,12 @@ Changing a chunk invalidates its existing embeddings so stale vectors are never 
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import sqlite3
 import tempfile
+import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -22,8 +25,17 @@ from .knowledge_base_db import DB_PATH, connect, transaction, utc_now, write_aud
 from .knowledge_base_repository import AuditActor
 from .single_master_service import SingleMasterDocumentService
 from .ingestion_service import _pack_vector
+from .console_report import ConsoleReporter
 
 logger = logging.getLogger(__name__)
+
+
+def _terminal_log(scope: str, message: str, **details: Any) -> None:
+    timestamp = datetime.now().astimezone().strftime("%H:%M:%S")
+    extra = " | ".join(f"{key}={value}" for key, value in details.items() if value is not None)
+    suffix = f" | {extra}" if extra else ""
+    print(f"[{timestamp}] [KB][ADMIN][{scope}] {message}{suffix}", flush=True)
+
 
 admin_kb_bp = Blueprint(
     "admin_kb",
@@ -372,21 +384,31 @@ def _load_chunk_for_embedding(conn: sqlite3.Connection, chunk_id: str):
 @admin_kb_bp.put("/chunks/<chunk_id>")
 @login_required
 def update_chunk(chunk_id: str):
-    """Update a Chunk and create its replacement embedding before committing."""
+    """Edit satu Chunk; embedding dibuat lebih dulu, lalu teks/vector dikomit bersama."""
+    report = ConsoleReporter("ADMIN | PERBAIKAN CHUNK")
+    stage = "VALIDASI INPUT DAN TARGET"
     payload = request.get_json(silent=True) or {}
     display_text = payload.get("display_text")
     if not isinstance(display_text, str) or not display_text.strip():
-        return _error("Isi chunk tidak boleh kosong.")
+        error = ValueError("Isi chunk tidak boleh kosong.")
+        report.fail(stage, error)
+        return _error(str(error))
     display_text = display_text.strip()
     if len(display_text) > 100000:
-        return _error("Isi chunk terlalu panjang (maksimal 100.000 karakter).", 413)
+        error = ValueError("Isi chunk terlalu panjang (maksimal 100.000 karakter).")
+        report.fail(stage, error)
+        return _error(str(error), 413)
 
     conn = _connect()
     try:
         initial = _load_chunk_for_embedding(conn, chunk_id)
         if initial is None:
+            report.fail(stage, LookupError("Chunk tidak ditemukan."))
             return _error("Chunk tidak ditemukan.", 404)
         initial_snapshot = dict(initial)
+        embedding_rows = conn.execute(
+            "SELECT COUNT(*) FROM chunk_embeddings WHERE chunk_id=?", (chunk_id,)
+        ).fetchone()[0]
     finally:
         conn.close()
 
@@ -395,6 +417,7 @@ def update_chunk(chunk_id: str):
     marker = "Informasi:\n"
     if changed_text:
         if marker not in initial_snapshot["retrieval_text"]:
+            report.fail("PENYUSUNAN RETRIEVAL TEXT", ValueError("Penanda 'Informasi:' tidak ditemukan."))
             return _error(
                 "Retrieval text chunk ini tidak memiliki penanda 'Informasi:'; "
                 "perubahan dibatalkan agar konteks tidak rusak.",
@@ -409,8 +432,27 @@ def update_chunk(chunk_id: str):
         content_hash = initial_snapshot["content_hash"]
         embedding_input_hash = initial_snapshot["embedding_input_hash"]
 
+    report.header({
+        "Dokumen": initial_snapshot["original_filename"],
+        "Heading": initial_snapshot["heading_text"],
+        "Subheading": initial_snapshot["subheading_text"],
+        "Chunk": f"{initial_snapshot['chunk_index']}/{initial_snapshot['total_chunks']}",
+        "Chunk ID": chunk_id,
+    })
+    report.step(1, 5, "IDENTIFIKASI TARGET", "OK", details={
+        "Jumlah embedding lama": embedding_rows,
+        "Panjang teks lama": f"{len(old_display):,} karakter",
+    })
+    report.step(2, 5, "PEMERIKSAAN PERUBAHAN", "UPDATE" if changed_text else "TETAP", details={
+        "Teks berubah": changed_text,
+        "Panjang teks baru": f"{len(display_text):,} karakter",
+        "Panjang retrieval text": f"{len(retrieval_text):,} karakter",
+        "Embedding input hash": embedding_input_hash[:16],
+    })
+
     actor = _actor()
     try:
+        stage = "PEMBUATAN EMBEDDING"
         model = _get_active_embedding_model()
         check_conn = _connect()
         try:
@@ -423,6 +465,13 @@ def update_chunk(chunk_id: str):
             check_conn.close()
 
         if not changed_text and existing is not None:
+            report.step(3, 5, "EMBEDDING", "SUDAH VALID", details={
+                "Model": model,
+                "Tindakan": "Tidak ada pembuatan vector baru",
+            })
+            report.step(4, 5, "DATABASE SQLITE", "TIDAK DIPERLUKAN")
+            report.step(5, 5, "AUDIT DAN VERIFIKASI", "TIDAK ADA PERUBAHAN")
+            report.finish("TIDAK ADA PERUBAHAN", details={"Chunk ID": chunk_id})
             return jsonify({
                 "success": True,
                 "unchanged": True,
@@ -430,142 +479,169 @@ def update_chunk(chunk_id: str):
                 "message": "Isi Chunk dan embedding sudah sesuai; tidak ada perubahan.",
             })
 
-        # Generate BEFORE committing the content edit. If Gemini fails, the old
-        # content and its prior embedding rows remain untouched.
+        embed_started = report.mark()
         vector_model, task_type, vector_blob, dimension = _create_embedding_vector(retrieval_text)
         if vector_model != model:
             raise RuntimeError("Model embedding aktif berubah saat proses berjalan. Silakan ulangi.")
-    except Exception as error:
-        logger.exception("Gagal membuat embedding untuk chunk %s", chunk_id)
-        return _error(
-            f"Embedding gagal dibuat. Isi Chunk belum diubah. Detail: {error}",
-            503,
-        )
+        report.step(3, 5, "PEMBUATAN EMBEDDING", "BERHASIL", details={
+            "Provider": "Gemini Embedding",
+            "Model": vector_model,
+            "Dimensi vector": dimension,
+            "Ukuran vector": f"{len(vector_blob):,} byte",
+        }, started_at=embed_started)
 
-    conn = _connect()
-    try:
-        with transaction(conn):
-            row = _load_chunk_for_embedding(conn, chunk_id)
-            if row is None:
-                return _error("Chunk tidak ditemukan.", 404)
-            if (
-                row["embedding_input_hash"] != initial_snapshot["embedding_input_hash"]
-                or row["display_text"] != old_display
-            ):
-                return _error(
-                    "Chunk berubah oleh proses lain. Muat ulang data sebelum menyimpan kembali.",
-                    409,
-                )
+        stage = "TRANSAKSI SQLITE"
+        save_started = report.mark()
+        invalidated_count = 0
+        old_embeddings = []
+        conn = _connect()
+        try:
+            with transaction(conn):
+                row = _load_chunk_for_embedding(conn, chunk_id)
+                if row is None:
+                    raise LookupError("Chunk tidak ditemukan ketika akan disimpan.")
+                if (
+                    row["embedding_input_hash"] != initial_snapshot["embedding_input_hash"]
+                    or row["display_text"] != old_display
+                ):
+                    raise RuntimeError("Chunk berubah oleh proses lain. Muat ulang data sebelum menyimpan kembali.")
 
-            current_valid = conn.execute(
-                """SELECT 1 FROM chunk_embeddings
-                   WHERE chunk_id=? AND embedding_model=? AND task_type=? AND input_hash=?""",
-                (chunk_id, vector_model, task_type, embedding_input_hash),
-            ).fetchone()
-            now = utc_now()
-            if changed_text:
-                old_values = {
-                    "display_text": row["display_text"],
-                    "retrieval_text": row["retrieval_text"],
-                    "content_hash": row["content_hash"],
-                    "embedding_input_hash": row["embedding_input_hash"],
-                }
-                new_values = {
-                    "display_text": display_text,
-                    "retrieval_text": retrieval_text,
-                    "content_hash": content_hash,
-                    "embedding_input_hash": embedding_input_hash,
-                }
-                old_embeddings = conn.execute(
-                    "SELECT * FROM chunk_embeddings WHERE chunk_id=?", (chunk_id,)
-                ).fetchall()
-                for embedding in old_embeddings:
-                    snapshot = _embedding_snapshot(embedding)
+                current_valid = conn.execute(
+                    """SELECT 1 FROM chunk_embeddings
+                       WHERE chunk_id=? AND embedding_model=? AND task_type=? AND input_hash=?""",
+                    (chunk_id, vector_model, task_type, embedding_input_hash),
+                ).fetchone()
+                now = utc_now()
+                if changed_text:
+                    old_values = {
+                        "display_text": row["display_text"],
+                        "retrieval_text": row["retrieval_text"],
+                        "content_hash": row["content_hash"],
+                        "embedding_input_hash": row["embedding_input_hash"],
+                    }
+                    new_values = {
+                        "display_text": display_text,
+                        "retrieval_text": retrieval_text,
+                        "content_hash": content_hash,
+                        "embedding_input_hash": embedding_input_hash,
+                    }
+                    old_embeddings = conn.execute(
+                        "SELECT * FROM chunk_embeddings WHERE chunk_id=?", (chunk_id,)
+                    ).fetchall()
+                    for embedding in old_embeddings:
+                        snapshot = _embedding_snapshot(embedding)
+                        write_audit_log(
+                            conn,
+                            actor_id=actor.actor_id,
+                            actor_name=actor.name,
+                            actor_type=actor.actor_type,
+                            action="DELETE",
+                            entity_type="chunk_embeddings",
+                            entity_id=f"{chunk_id}::{embedding['embedding_model']}::{embedding['task_type']}",
+                            document_id=row["document_id"],
+                            changed_fields=list(snapshot),
+                            old_values=snapshot,
+                            new_values={},
+                            description=f"Menginvalidasi embedding chunk {chunk_id} karena isi chunk diubah.",
+                        )
+                    if old_embeddings:
+                        conn.execute("DELETE FROM chunk_embeddings WHERE chunk_id=?", (chunk_id,))
+                    current_valid = None
+                    conn.execute(
+                        """UPDATE chunks SET display_text=?, retrieval_text=?, content_hash=?,
+                               embedding_input_hash=?, updated_at=? WHERE chunk_id=?""",
+                        (display_text, retrieval_text, content_hash, embedding_input_hash, now, chunk_id),
+                    )
                     write_audit_log(
                         conn,
                         actor_id=actor.actor_id,
                         actor_name=actor.name,
                         actor_type=actor.actor_type,
-                        action="DELETE",
-                        entity_type="chunk_embeddings",
-                        entity_id=f"{chunk_id}::{embedding['embedding_model']}::{embedding['task_type']}",
+                        action="UPDATE",
+                        entity_type="chunks",
+                        entity_id=chunk_id,
                         document_id=row["document_id"],
-                        changed_fields=list(snapshot),
-                        old_values=snapshot,
-                        new_values={},
-                        description=f"Menginvalidasi embedding chunk {chunk_id} karena isi chunk diubah.",
+                        changed_fields=list(new_values),
+                        old_values=old_values,
+                        new_values=new_values,
+                        description=(
+                            f"Admin memperbaiki chunk {row['chunk_index']}/{row['total_chunks']} "
+                            f"pada {row['original_filename']} > {row['heading_text']} > {row['subheading_text']}."
+                        ),
                     )
-                if old_embeddings:
-                    conn.execute("DELETE FROM chunk_embeddings WHERE chunk_id=?", (chunk_id,))
-                # Any vector selected above belonged to the old row set and may
-                # have been removed with the other stale embeddings.
-                current_valid = None
-                conn.execute(
-                    """UPDATE chunks SET display_text=?, retrieval_text=?, content_hash=?,
-                           embedding_input_hash=?, updated_at=? WHERE chunk_id=?""",
-                    (display_text, retrieval_text, content_hash, embedding_input_hash, now, chunk_id),
-                )
-                write_audit_log(
-                    conn,
-                    actor_id=actor.actor_id,
-                    actor_name=actor.name,
-                    actor_type=actor.actor_type,
-                    action="UPDATE",
-                    entity_type="chunks",
-                    entity_id=chunk_id,
-                    document_id=row["document_id"],
-                    changed_fields=list(new_values),
-                    old_values=old_values,
-                    new_values=new_values,
-                    description=(
-                        f"Admin memperbaiki chunk {row['chunk_index']}/{row['total_chunks']} "
-                        f"pada {row['original_filename']} > {row['heading_text']} > {row['subheading_text']}."
-                    ),
-                )
-            else:
-                _delete_stale_embeddings(
-                    conn,
-                    chunk_id=chunk_id,
-                    document_id=row["document_id"],
-                    expected_hash=embedding_input_hash,
-                    actor=actor,
-                )
+                else:
+                    _delete_stale_embeddings(
+                        conn,
+                        chunk_id=chunk_id,
+                        document_id=row["document_id"],
+                        expected_hash=embedding_input_hash,
+                        actor=actor,
+                    )
 
-            # A concurrent request may already have created this exact vector.
-            if current_valid is None:
-                _insert_chunk_embedding(
-                    conn,
-                    chunk_id=chunk_id,
-                    document_id=row["document_id"],
-                    model=vector_model,
-                    task_type=task_type,
-                    vector_blob=vector_blob,
-                    dimension=dimension,
-                    input_hash=embedding_input_hash,
-                    actor=actor,
-                )
-    except sqlite3.IntegrityError as error:
-        return _error(f"Perubahan ditolak oleh aturan database: {error}", 409)
-    except Exception:
-        logger.exception("Gagal menyimpan perubahan dan embedding chunk %s", chunk_id)
-        return _error("Gagal menyimpan Chunk beserta embedding. Periksa log aplikasi.", 500)
-    finally:
-        conn.close()
+                if current_valid is None:
+                    _insert_chunk_embedding(
+                        conn,
+                        chunk_id=chunk_id,
+                        document_id=row["document_id"],
+                        model=vector_model,
+                        task_type=task_type,
+                        vector_blob=vector_blob,
+                        dimension=dimension,
+                        input_hash=embedding_input_hash,
+                        actor=actor,
+                    )
+
+                saved = conn.execute(
+                    """SELECT COUNT(*) FROM chunk_embeddings
+                       WHERE chunk_id=? AND embedding_model=? AND task_type=? AND input_hash=?""",
+                    (chunk_id, vector_model, task_type, embedding_input_hash),
+                ).fetchone()[0]
+                if saved != 1:
+                    raise RuntimeError("Verifikasi embedding di dalam transaksi gagal.")
+                invalidated_count = len(old_embeddings)
+        finally:
+            conn.close()
+
+        report.step(4, 5, "PENYIMPANAN SQLITE", "COMMIT", details={
+            "Teks Chunk": "Diperbarui" if changed_text else "Tidak berubah",
+            "Embedding lama diinvalidasi": invalidated_count,
+            "Embedding baru disimpan": 1,
+            "Transaksi": "COMMIT berhasil",
+        }, started_at=save_started)
+        report.step(5, 5, "AUDIT DAN VERIFIKASI", "OK", details={
+            "Audit perubahan Chunk": "Tersimpan",
+            "Audit embedding": "Tersimpan",
+            "Input hash": "Cocok dengan retrieval text terbaru",
+        })
+        embedding_created = current_valid is None
+        report.finish("EDIT CHUNK BERHASIL", details={
+            "Dokumen": initial_snapshot["original_filename"],
+            "Bagian": f"{initial_snapshot['heading_text']} > {initial_snapshot['subheading_text']}",
+            "Chunk": f"{initial_snapshot['chunk_index']}/{initial_snapshot['total_chunks']}",
+            "Model embedding": vector_model,
+            "Dimensi": dimension,
+        })
+    except Exception as error:
+        logger.exception("Gagal memperbarui Chunk %s", chunk_id)
+        report.fail(stage, error, rolled_back=(stage == "TRANSAKSI SQLITE"))
+        return _error(
+            f"Gagal menyimpan perubahan Chunk. Data lama dipertahankan. Detail: {error}",
+            503 if stage == "PEMBUATAN EMBEDDING" else 500,
+        )
 
     return jsonify({
         "success": True,
         "unchanged": not changed_text,
-        "embedding_created": current_valid is None,
+        "embedding_created": embedding_created,
         "embedding_model": vector_model,
         "vector_dimension": dimension,
-        "invalidated_embeddings": len(old_embeddings) if changed_text else 0,
+        "invalidated_embeddings": invalidated_count,
         "message": (
             "Chunk berhasil diperbarui dan embedding baru berhasil dibuat."
             if changed_text else
             "Isi Chunk tidak berubah; embedding yang hilang berhasil dibuat ulang."
         ),
     })
-
 
 @admin_kb_bp.post("/chunks/<chunk_id>/rebuild-embedding")
 @login_required
@@ -662,21 +738,179 @@ def rebuild_chunk_embedding(chunk_id: str):
 @admin_kb_bp.get("/audit-logs")
 @login_required
 def audit_logs():
+    """Return human-readable content history with per-Chunk content versions."""
     limit = _safe_int(request.args.get("limit"), 50, 1, 200)
     offset = _safe_int(request.args.get("offset"), 0, 0, 1000000)
+    visible_entities = (
+        "chunks", "documents", "document_headings", "document_subheadings",
+        "headings", "subheadings", "single_master_partial_update",
+    )
+    placeholders = ",".join("?" for _ in visible_entities)
+
+    def parse_json(value, fallback):
+        try:
+            parsed = json.loads(value or "")
+            return parsed if isinstance(parsed, type(fallback)) else fallback
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return fallback
+
     conn = _connect()
     try:
+        total = conn.execute(
+            f"SELECT COUNT(*) FROM audit_logs WHERE entity_type IN ({placeholders})",
+            visible_entities,
+        ).fetchone()[0]
         rows = conn.execute(
-            """SELECT audit_id, actor_id, actor_name, actor_type, action,
-                      entity_type, entity_id, document_id, batch_id,
-                      changed_fields, old_values, new_values, description, created_at
-               FROM audit_logs ORDER BY audit_id DESC LIMIT ? OFFSET ?""",
-            (limit, offset),
+            f"""SELECT al.audit_id, al.actor_name, al.actor_type, al.action,
+                       al.entity_type, al.entity_id, al.document_id,
+                       al.old_values, al.new_values, al.changed_fields,
+                       al.description, al.created_at,
+                       d.original_filename AS document_name,
+                       h.heading_text, s.subheading_text,
+                       c.chunk_index, c.total_chunks
+                FROM audit_logs al
+                LEFT JOIN documents d ON d.document_id=al.document_id
+                LEFT JOIN chunks c
+                  ON al.entity_type='chunks' AND c.chunk_id=al.entity_id
+                LEFT JOIN document_subheadings ds
+                  ON ds.document_subheading_id=c.document_subheading_id
+                LEFT JOIN document_headings dh
+                  ON dh.document_heading_id=ds.document_heading_id
+                LEFT JOIN headings h ON h.heading_id=dh.heading_id
+                LEFT JOIN subheadings s ON s.subheading_id=ds.subheading_id
+                WHERE al.entity_type IN ({placeholders})
+                ORDER BY al.audit_id DESC LIMIT ? OFFSET ?""",
+            (*visible_entities, limit, offset),
         ).fetchall()
-        total = conn.execute("SELECT COUNT(*) FROM audit_logs").fetchone()[0]
-        return jsonify({"success": True, "total": total, "logs": [dict(row) for row in rows]})
+
+        logs = [dict(row) for row in rows]
+        chunk_ids = sorted({
+            str(row["entity_id"]) for row in logs
+            if row["entity_type"] == "chunks" and row["entity_id"]
+        })
+
+        # Version means content revision of one Chunk. Initial content is V1;
+        # only a real display/retrieval text change increments the version.
+        versions_by_audit = {}
+        if chunk_ids:
+            marks = ",".join("?" for _ in chunk_ids)
+            history = conn.execute(
+                f"""SELECT audit_id, entity_id, action, changed_fields, old_values, new_values
+                    FROM audit_logs
+                    WHERE entity_type='chunks' AND entity_id IN ({marks})
+                      AND action IN ('CREATE','UPDATE','DELETE')
+                    ORDER BY audit_id ASC""",
+                chunk_ids,
+            ).fetchall()
+            current_versions = {}
+            deleted_chunks = set()
+            for item in history:
+                chunk_id = str(item["entity_id"])
+                action = str(item["action"]).upper()
+                current = current_versions.get(chunk_id, 1)
+                old_values = parse_json(item["old_values"], {})
+                new_values = parse_json(item["new_values"], {})
+                if action == "CREATE":
+                    if chunk_id in deleted_chunks:
+                        current += 1
+                    else:
+                        current = max(1, current)
+                    current_versions[chunk_id] = current
+                    deleted_chunks.discard(chunk_id)
+                    versions_by_audit[item["audit_id"]] = {
+                        "version_from": None,
+                        "version_to": current,
+                        "version_label": f"V{current} (awal)",
+                        "content_changed": False,
+                    }
+                elif action == "UPDATE":
+                    changed_content = any(
+                        old_values.get(field) != new_values.get(field)
+                        for field in ("display_text", "retrieval_text")
+                        if field in old_values or field in new_values
+                    )
+                    if changed_content:
+                        next_version = current + 1
+                        versions_by_audit[item["audit_id"]] = {
+                            "version_from": current,
+                            "version_to": next_version,
+                            "version_label": f"V{current} → V{next_version}",
+                            "content_changed": True,
+                        }
+                        current = next_version
+                    else:
+                        versions_by_audit[item["audit_id"]] = {
+                            "version_from": current,
+                            "version_to": current,
+                            "version_label": f"V{current} (metadata)",
+                            "content_changed": False,
+                        }
+                    current_versions[chunk_id] = current
+                elif action == "DELETE":
+                    versions_by_audit[item["audit_id"]] = {
+                        "version_from": current,
+                        "version_to": None,
+                        "version_label": f"V{current} → dihapus",
+                        "content_changed": False,
+                    }
+                    deleted_chunks.add(chunk_id)
+
+        friendly_actions = {
+            "CREATE": "Data ditambahkan",
+            "UPDATE": "Data diperbarui",
+            "DELETE": "Data dihapus",
+            "RESTORE": "Data dipulihkan",
+            "UPLOAD": "Dokumen diunggah",
+            "PROCESS": "Dokumen diproses",
+            "REPROCESS": "Dokumen diproses ulang",
+            "ARCHIVE": "Dokumen diarsipkan",
+        }
+        entity_names = {
+            "documents": "Dokumen",
+            "document_headings": "Heading pada dokumen",
+            "document_subheadings": "Subheading pada dokumen",
+            "headings": "Heading",
+            "subheadings": "Subheading",
+            "single_master_partial_update": "Pembaruan dokumen",
+        }
+
+        for log in logs:
+            old_values = parse_json(log.get("old_values"), {})
+            new_values = parse_json(log.get("new_values"), {})
+            log["old_text"] = old_values.get("display_text")
+            log["new_text"] = new_values.get("display_text")
+            log["document_name"] = log.get("document_name") or "Knowledge Base"
+            if log["entity_type"] == "chunks":
+                version = versions_by_audit.get(log["audit_id"], {})
+                log.update(version)
+                action = str(log["action"]).upper()
+                if action == "CREATE":
+                    log["action_label"] = "Chunk ditambahkan"
+                    log["change_summary"] = "Chunk baru ditambahkan ke Knowledge Base."
+                elif action == "UPDATE" and version.get("content_changed"):
+                    log["action_label"] = "Isi Chunk diperbarui"
+                    log["change_summary"] = "Teks Chunk mengalami perubahan."
+                elif action == "UPDATE":
+                    log["action_label"] = "Informasi Chunk diperbarui"
+                    log["change_summary"] = "Informasi pendukung Chunk diperbarui; isi teks tetap."
+                else:
+                    log["action_label"] = "Chunk dihapus"
+                    log["change_summary"] = "Chunk dihapus dari Knowledge Base."
+                log["chunk_index"] = log.get("chunk_index") or old_values.get("chunk_index") or new_values.get("chunk_index")
+                log["total_chunks"] = log.get("total_chunks") or old_values.get("total_chunks") or new_values.get("total_chunks")
+            else:
+                log["action_label"] = f"{entity_names.get(log['entity_type'], 'Data Knowledge Base')} — {friendly_actions.get(str(log['action']).upper(), str(log['action']))}"
+                log["change_summary"] = log.get("description") or "Perubahan data tersimpan."
+                log["version_label"] = "—"
+
+            # Keep internal identifiers and serialized JSON out of the browser payload.
+            for key in ("entity_id", "old_values", "new_values", "changed_fields"):
+                log.pop(key, None)
+
+        return jsonify({"success": True, "total": total, "logs": logs})
     except Exception:
-        return _error("Gagal mengambil audit log.", 500)
+        logger.exception("Gagal mengambil riwayat perubahan Knowledge Base.")
+        return _error("Gagal mengambil riwayat perubahan.", 500)
     finally:
         conn.close()
 
@@ -693,6 +927,11 @@ def partial_update():
     if not filename or Path(filename).suffix.casefold() != ".pdf":
         return _error("File update harus berformat PDF.")
 
+    started = time.perf_counter()
+    _terminal_log(
+        "PDF UPDATE", "Upload partial update diterima.",
+        filename=filename, actor=getattr(current_user, "email", "Admin"),
+    )
     try:
         # Upload content is temporary input only. It is not registered as a new
         # row in the documents table and is removed after the update completes.
@@ -700,6 +939,11 @@ def partial_update():
             temp_path = Path(temp_dir) / filename
             upload.save(temp_path)
             size = temp_path.stat().st_size
+            _terminal_log(
+                "PDF UPDATE", "File sementara siap diproses.",
+                filename=filename, size_mb=f"{size / (1024 * 1024):.2f}",
+                stored_as_temporary=True,
+            )
             if size <= 0:
                 return _error("File PDF kosong.")
             if size > 50 * 1024 * 1024:
@@ -708,6 +952,15 @@ def partial_update():
             service = SingleMasterDocumentService(db_path=DB_PATH)
             result = service.partial_update_pdf(temp_path, actor=_actor())
 
+        summary = result.get("summary") or {}
+        _terminal_log(
+            "PDF UPDATE", "Request selesai dengan status berhasil.",
+            batch_id=result.get("batch_id"),
+            chunks_created=summary.get("chunks_created", 0),
+            chunks_updated=summary.get("chunks_updated", 0),
+            chunks_unchanged=summary.get("chunks_unchanged", 0),
+            elapsed_seconds=f"{time.perf_counter() - started:.2f}",
+        )
         return jsonify({
             "success": True,
             "message": (
@@ -717,6 +970,17 @@ def partial_update():
             "result": result,
         })
     except (FileNotFoundError, LookupError, ValueError, RuntimeError) as error:
+        _terminal_log(
+            "PDF UPDATE", "Request gagal dan tidak dinyatakan berhasil.",
+            error=f"{type(error).__name__}: {error}",
+            elapsed_seconds=f"{time.perf_counter() - started:.2f}",
+        )
         return _error(str(error), 409 if isinstance(error, RuntimeError) else 400)
-    except Exception:
+    except Exception as error:
+        logger.exception("Gagal memperbarui Knowledge Base melalui PDF partial update.")
+        _terminal_log(
+            "PDF UPDATE", "Kesalahan tak terduga saat partial update.",
+            error=f"{type(error).__name__}: {error}",
+            elapsed_seconds=f"{time.perf_counter() - started:.2f}",
+        )
         return _error("Gagal memperbarui Knowledge Base. Periksa log aplikasi.", 500)

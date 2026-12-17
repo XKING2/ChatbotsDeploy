@@ -12,6 +12,9 @@
         chunkLimit: 30,
         chunkTotal: 0,
         editingChunk: null,
+        searchHistoryOffset: 0,
+        searchHistoryLimit: 25,
+        searchHistoryTotal: 0,
     };
 
     const $ = (selector, root = document) => root.querySelector(selector);
@@ -88,12 +91,17 @@
             editor: "Perbaikan Data Knowledge Base",
             upload: "Upload Dokumen",
             audit: "Riwayat Perubahan",
+            "search-history": "Histori Pencarian",
         };
         const title = $("#topbarTitle");
         if (title) title.textContent = titles[name] || "Dashboard Admin";
         if (name === "overview") refreshOverview();
         if (name === "editor") loadDocuments();
         if (name === "audit") loadAudit();
+        if (name === "search-history") {
+            loadSearchHistoryHeadings();
+            loadSearchHistory();
+        }
         $("#adminApp")?.classList.remove("admin-sidebar-open");
         $("#adminMenuButton")?.setAttribute("aria-expanded", "false");
     }
@@ -179,8 +187,48 @@
         });
     }
 
+
+
+    // KANIM_SEARCH_HISTORY_STATS_RUNTIME_FIX_V1
+    async function loadSearchHistoryStats() {
+        const statsRoot = $("#searchHistoryStats");
+        if (!statsRoot) return;
+
+        try {
+            const response = await fetch("/admin/api/search-history?limit=1&offset=0", {
+                credentials: "same-origin",
+                headers: { "Accept": "application/json" },
+            });
+            let data;
+            try {
+                data = await response.json();
+            } catch (_) {
+                throw new Error(`Respons statistik tidak valid (${response.status}).`);
+            }
+            if (!response.ok || data.success === false) {
+                throw new Error(data.message || `Gagal memuat statistik (${response.status}).`);
+            }
+
+            const stats = data.stats || {};
+            const values = [
+                ["searchHistoryTotal", stats.total, 0],
+                ["searchHistoryFound", stats.found, 1],
+                ["searchHistoryNotFound", stats.not_found, 2],
+                ["searchHistoryFailed", stats.failed, 3],
+            ];
+            const numberNodes = statsRoot.querySelectorAll(".ak-stat-number");
+            values.forEach(([id, value, index]) => {
+                const node = statsRoot.querySelector(`#${id}`) || numberNodes[index];
+                if (node) node.textContent = Number(value || 0).toLocaleString("id-ID");
+            });
+        } catch (error) {
+            // Kegagalan endpoint histori tidak boleh merusak pemuatan dashboard.
+            console.warn("Statistik histori pencarian belum dapat dimuat:", error);
+        }
+    }
+
     async function refreshOverview() {
-        try { await Promise.all([loadSummary(), loadDocuments()]); }
+        try { await Promise.all([loadSummary(), loadDocuments(), loadSearchHistoryStats()]); }
         catch (error) { notify("error", "Gagal memperbarui dashboard", error.message); }
     }
 
@@ -335,7 +383,20 @@
             });
             $("#chunkEditorDialog")?.close();
             await Promise.all([loadChunks(), loadSummary()]);
-            notify("success", "Perubahan tersimpan", data.message || "Chunk berhasil diperbarui.");
+            const target = state.editingChunk || {};
+            const embeddingStatus = data.embedding_created
+                ? `dibuat ulang (${data.embedding_model || "model aktif"}, ${data.vector_dimension || "?"} dimensi)`
+                : "sudah tersedia dan sesuai dengan teks terbaru";
+            const detail = [
+                `Dokumen: ${data.document || target.original_filename || "dokumen induk"}`,
+                `Heading: ${data.heading || target.heading_text || "—"}`,
+                `Subheading: ${data.subheading || target.subheading_text || "—"}`,
+                `Chunk: ${data.chunk_index || target.chunk_index || "—"}`,
+                `Panjang teks: ${data.old_text_length ?? "—"} → ${data.new_text_length ?? "—"} karakter`,
+                `Embedding: ${embeddingStatus}`,
+                `Embedding lama diinvalidasi: ${data.invalidated_embeddings ?? 0}`,
+            ].join("\n");
+            notify("success", "Berhasil disimpan", "Chunk dan embedding berhasil diperbarui.");
         } catch (error) { notify("error", "Gagal menyimpan chunk", error.message); }
         finally { button.disabled = false; button.textContent = "Simpan perubahan"; }
     }
@@ -366,28 +427,377 @@
     async function loadAudit() {
         const tbody = $("#auditRows");
         if (!tbody) return;
-        tbody.innerHTML = '<tr><td colspan="5" class="ak-empty">Memuat riwayat…</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="5" class="ak-empty">Memuat riwayat perubahan…</td></tr>';
         try {
             const data = await api("/audit-logs?limit=100");
             tbody.replaceChildren();
-            if (!data.logs.length) { const row = document.createElement("tr"); const cell = appendCell(row, "Belum ada aktivitas.", "ak-empty"); cell.colSpan = 5; tbody.append(row); return; }
+            if (!data.logs.length) {
+                const row = document.createElement("tr");
+                const cell = appendCell(row, "Belum ada perubahan.", "ak-empty");
+                cell.colSpan = 5;
+                tbody.append(row);
+                return;
+            }
+
             data.logs.forEach(log => {
                 const row = document.createElement("tr");
+                row.className = log.entity_type === "chunks" ? "ak-audit-row-chunk" : "ak-audit-row-other";
+
                 appendCell(row, formatDate(log.created_at));
-                appendCell(row, log.actor_name);
-                const action = appendCell(row, log.action); action.className = "ak-audit-action";
-                appendCell(row, `${log.entity_type} · ${log.entity_id}`);
-                appendCell(row, log.description);
+                appendCell(row, log.actor_name || "Sistem");
+
+                const locationCell = document.createElement("td");
+                const location = document.createElement("div");
+                location.className = "ak-audit-location";
+                const documentName = document.createElement("span");
+                documentName.className = "ak-audit-document";
+                documentName.textContent = log.document_name || "Knowledge Base";
+                location.append(documentName);
+                if (log.heading_text) {
+                    const heading = document.createElement("div");
+                    heading.className = "ak-audit-heading";
+                    heading.textContent = `Heading: ${log.heading_text}`;
+                    location.append(heading);
+                }
+                if (log.subheading_text) {
+                    const subheading = document.createElement("div");
+                    subheading.className = "ak-audit-subheading";
+                    subheading.textContent = `Subheading: ${log.subheading_text}`;
+                    location.append(subheading);
+                }
+                if (log.chunk_index != null) {
+                    const chunk = document.createElement("span");
+                    chunk.className = "ak-audit-chunk";
+                    chunk.textContent = `Chunk ${log.chunk_index}${log.total_chunks ? ` dari ${log.total_chunks}` : ""}`;
+                    location.append(chunk);
+                }
+                if (!log.heading_text && !log.subheading_text && log.chunk_index == null) {
+                    const summary = document.createElement("div");
+                    summary.className = "ak-audit-subheading";
+                    summary.textContent = log.description || "Perubahan pada Knowledge Base";
+                    location.append(summary);
+                }
+                locationCell.append(location);
+                row.append(locationCell);
+
+                const changeCell = document.createElement("td");
+                const change = document.createElement("div");
+                change.className = "ak-audit-change";
+                const action = document.createElement("strong");
+                action.className = "ak-audit-action-label";
+                action.textContent = log.action_label || "Perubahan data";
+                const summary = document.createElement("p");
+                summary.textContent = log.change_summary || log.description || "Perubahan tersimpan.";
+                change.append(action, summary);
+
+                if (log.entity_type === "chunks" && log.action === "UPDATE"
+                    && (typeof log.old_text === "string" || typeof log.new_text === "string")) {
+                    const details = document.createElement("details");
+                    details.className = "ak-audit-diff";
+                    const toggle = document.createElement("summary");
+                    toggle.textContent = "Lihat isi sebelum & sesudah";
+                    const before = document.createElement("div");
+                    before.className = "ak-audit-diff-item";
+                    const beforeLabel = document.createElement("strong");
+                    beforeLabel.textContent = "Sebelum";
+                    const beforeText = document.createElement("p");
+                    beforeText.textContent = log.old_text || "(kosong)";
+                    before.append(beforeLabel, beforeText);
+                    const after = document.createElement("div");
+                    after.className = "ak-audit-diff-item";
+                    const afterLabel = document.createElement("strong");
+                    afterLabel.textContent = "Sesudah";
+                    const afterText = document.createElement("p");
+                    afterText.textContent = log.new_text || "(kosong)";
+                    after.append(afterLabel, afterText);
+                    details.append(toggle, before, after);
+                    change.append(details);
+                }
+                changeCell.append(change);
+                row.append(changeCell);
+
+                const versionCell = document.createElement("td");
+                const version = document.createElement("span");
+                version.className = `ak-audit-version${log.version_from != null && log.version_to != null && log.version_to > log.version_from ? " is-updated" : ""}`;
+                version.textContent = log.version_label || "—";
+                versionCell.append(version);
+                row.append(versionCell);
                 tbody.append(row);
             });
-        } catch (error) { tbody.replaceChildren(); const row = document.createElement("tr"); const cell = appendCell(row, error.message, "ak-empty"); cell.colSpan = 5; tbody.append(row); }
+        } catch (error) {
+            tbody.replaceChildren();
+            const row = document.createElement("tr");
+            const cell = appendCell(row, error.message, "ak-empty");
+            cell.colSpan = 5;
+            tbody.append(row);
+        }
     }
+
+
+
+    // KANIM_CHAT_SEARCH_HISTORY_PATCH_V1
+    async function searchHistoryApi(path) {
+        const response = await fetch(`/admin/api/search-history${path}`, {
+            credentials: "same-origin",
+        });
+        let data;
+        try { data = await response.json(); }
+        catch { throw new Error(`Server mengembalikan respons tidak valid (${response.status}).`); }
+        if (!response.ok || data.success === false) {
+            throw new Error(data.message || `Permintaan gagal (${response.status}).`);
+        }
+        return data;
+    }
+
+    async function loadSearchHistoryHeadings() {
+        const select = $("#searchHistoryHeadingFilter");
+        if (!select) return;
+        const selected = select.value;
+        try {
+            const data = await searchHistoryApi("/headings");
+            select.replaceChildren(new Option("Semua Heading", ""));
+            const unsearched = [];
+            (data.headings || []).forEach(item => {
+                const count = Number(item.search_count || 0);
+                const suffix = count === 0 ? " · belum tercatat" : ` · ${count} pencarian`;
+                select.add(new Option(`${item.heading_name}${suffix}`, item.heading_id));
+                if (count === 0) unsearched.push(item.heading_name);
+            });
+            const unsearchedNode = $("#searchHistoryUnsearchedHeadings");
+            if (unsearchedNode) {
+                unsearchedNode.textContent = unsearched.length
+                    ? unsearched.join(" · ")
+                    : "Semua Heading sudah memiliki pencarian tercatat.";
+            }
+            if ([...select.options].some(option => option.value === selected)) {
+                select.value = selected;
+            }
+        } catch (error) {
+            notify("error", "Gagal memuat daftar Heading", error.message);
+        }
+    }
+
+    // KANIM_SEARCH_HISTORY_SELECTED_HEADING_ONLY_V1
+    // KANIM_SEARCH_HISTORY_PRIMARY_RETRIEVAL_V2
+    function renderSearchHistory(records) {
+        const tbody = $("#searchHistoryRows");
+        if (!tbody) return;
+        tbody.replaceChildren();
+
+        if (!Array.isArray(records) || records.length === 0) {
+            const row = document.createElement("tr");
+            const cell = document.createElement("td");
+            cell.className = "ak-empty";
+            cell.colSpan = 5;
+            cell.textContent = "Tidak ada histori yang cocok dengan filter.";
+            row.append(cell);
+            tbody.append(row);
+            return;
+        }
+
+        const firstText = (...values) => {
+            for (const value of values) {
+                if (typeof value === "string" && value.trim()) return value.trim();
+            }
+            return "";
+        };
+
+        records.forEach(record => {
+            const row = document.createElement("tr");
+            appendCell(row, formatDate(record.created_at));
+            appendCell(row, record.visitor || "Pengunjung");
+
+            // Pertanyaan: buat cell kosong secara eksplisit agar tidak diberi placeholder "—".
+            const questionCell = document.createElement("td");
+            questionCell.className = "ak-search-history-question";
+            const questionText = document.createElement("div");
+            questionText.textContent = record.question || "(Pertanyaan kosong)";
+            questionCell.append(questionText);
+            if (record.effective_question && record.effective_question !== record.question) {
+                const effective = document.createElement("small");
+                effective.textContent = `Query lanjutan: ${record.effective_question}`;
+                questionCell.append(effective);
+            }
+            row.append(questionCell);
+
+            // Ambil hanya satu pasangan Heading/Subheading utama.
+            const topicCell = document.createElement("td");
+            topicCell.className = "ak-search-history-topics";
+            const topics = Array.isArray(record.headings) ? record.headings : [];
+            const topic = topics.find(item => item && item.selected)
+                || topics.find(item => item && item.retrieved)
+                || topics[0]
+                || null;
+
+            let subheadingValue = "";
+            if (topic) {
+                const rawSubheadings = topic.subheadings;
+                if (Array.isArray(rawSubheadings)) {
+                    const firstSubheading = rawSubheadings[0];
+                    subheadingValue = typeof firstSubheading === "string"
+                        ? firstSubheading
+                        : firstText(firstSubheading?.subheading_name, firstSubheading?.name, firstSubheading?.facet);
+                } else if (typeof rawSubheadings === "string") {
+                    const raw = rawSubheadings.trim();
+                    if (raw.startsWith("[")) {
+                        try {
+                            const parsed = JSON.parse(raw);
+                            subheadingValue = Array.isArray(parsed)
+                                ? (typeof parsed[0] === "string" ? parsed[0] : firstText(parsed[0]?.name, parsed[0]?.facet))
+                                : "";
+                        } catch (_) {
+                            subheadingValue = raw;
+                        }
+                    } else {
+                        subheadingValue = raw;
+                    }
+                }
+            }
+
+            const scope = String(record.query_scope || "").trim().toLowerCase();
+            const status = String(record.status || "").trim().toLowerCase();
+            const isGlobal = scope === "global";
+            const isError = ["error", "search_error", "embedding_failed", "understanding_error"].includes(status);
+            const isFound = record.found === true || record.found === 1 || String(record.found).toLowerCase() === "true";
+            const isNotFound = !isFound && !isGlobal && !record.legacy && !isError;
+
+            let headingName;
+            let subheadingName;
+            if (isGlobal) {
+                headingName = "Global";
+                subheadingName = "Global";
+            } else if (record.legacy) {
+                headingName = "Histori lama";
+                subheadingName = "Metadata retrieval belum tersedia";
+            } else if (isError) {
+                headingName = "Tidak tersedia";
+                subheadingName = "Retrieval gagal diproses";
+            } else if (isNotFound) {
+                headingName = "Tidak ditemukan";
+                subheadingName = "Tidak ditemukan";
+            } else {
+                headingName = firstText(
+                    topic?.heading_name,
+                    topic?.heading,
+                    record.primary_heading,
+                    record.heading_name,
+                    record.retrieved_heading,
+                    record.heading
+                ) || "Heading belum tercatat";
+                subheadingName = firstText(
+                    subheadingValue,
+                    topic?.subheading_name,
+                    topic?.subheading,
+                    record.primary_subheading,
+                    record.subheading_name,
+                    record.retrieved_subheading,
+                    record.subheading
+                ) || "Subheading belum tercatat";
+            }
+
+            const heading = document.createElement("strong");
+            heading.textContent = headingName;
+            const subheading = document.createElement("small");
+            subheading.className = "ak-search-history-subheading";
+            subheading.textContent = `↳ ${subheadingName}`;
+            topicCell.append(heading, subheading);
+            row.append(topicCell);
+
+            // Hasil tetap terpisah pada kolomnya sendiri. Isi Chunk tidak ditampilkan di tabel.
+            const resultCell = document.createElement("td");
+            const badge = document.createElement("span");
+            badge.className = "ak-history-result";
+            if (record.legacy) {
+                badge.classList.add("is-legacy");
+                badge.textContent = "Histori lama";
+            } else if (isError) {
+                badge.classList.add("is-error");
+                badge.textContent = "Gangguan pencarian";
+            } else if (isFound) {
+                badge.classList.add("is-found");
+                badge.textContent = "Ditemukan";
+            } else if (status === "out_of_domain") {
+                badge.classList.add("is-legacy");
+                badge.textContent = "Di luar cakupan";
+            } else {
+                badge.classList.add("is-missing");
+                badge.textContent = "Tidak ditemukan";
+            }
+            resultCell.append(badge);
+            row.append(resultCell);
+            tbody.append(row);
+        });
+    }
+
+    async function loadSearchHistory() {
+        const tbody = $("#searchHistoryRows");
+        if (!tbody) return;
+        setLoading(tbody, "Memuat histori pencarian…");
+        const params = new URLSearchParams({
+            limit: state.searchHistoryLimit,
+            offset: state.searchHistoryOffset,
+            heading_id: $("#searchHistoryHeadingFilter")?.value || "",
+            result: $("#searchHistoryResultFilter")?.value || "all",
+            q: $("#searchHistoryQuery")?.value.trim() || "",
+        });
+        try {
+            const data = await searchHistoryApi(`?${params.toString()}`);
+            state.searchHistoryTotal = Number(data.total || 0);
+            renderSearchHistory(data.records || []);
+            const stats = data.stats || {};
+            const total = $("#searchHistoryTotal"); if (total) total.textContent = Number(stats.total || 0).toLocaleString("id-ID");
+            const found = $("#searchHistoryFound"); if (found) found.textContent = Number(stats.found || 0).toLocaleString("id-ID");
+            const missing = $("#searchHistoryNotFound"); if (missing) missing.textContent = Number(stats.not_found || 0).toLocaleString("id-ID");
+            const failed = $("#searchHistoryFailed"); if (failed) failed.textContent = Number(stats.failed || 0).toLocaleString("id-ID");
+            const from = state.searchHistoryTotal ? state.searchHistoryOffset + 1 : 0;
+            const to = Math.min(state.searchHistoryOffset + state.searchHistoryLimit, state.searchHistoryTotal);
+            const info = $("#searchHistoryPaginationInfo");
+            if (info) info.textContent = state.searchHistoryTotal ? `Menampilkan ${from}–${to} dari ${state.searchHistoryTotal} pertanyaan` : "Tidak ada pertanyaan";
+            const prev = $("#prevSearchHistoryButton"); if (prev) prev.disabled = state.searchHistoryOffset <= 0;
+            const next = $("#nextSearchHistoryButton"); if (next) next.disabled = state.searchHistoryOffset + state.searchHistoryLimit >= state.searchHistoryTotal;
+        } catch (error) {
+            setLoading(tbody, error.message);
+            notify("error", "Gagal memuat histori pencarian", error.message);
+        }
+    }
+
 
     function bindEvents() {
         $$('[data-view]').forEach(button => button.addEventListener("click", () => showView(button.dataset.view)));
         $$('[data-open-view]').forEach(button => button.addEventListener("click", () => showView(button.dataset.openView)));
         $("#refreshAllButton")?.addEventListener("click", refreshOverview);
         $("#refreshAuditButton")?.addEventListener("click", loadAudit);
+        $("#refreshSearchHistoryButton")?.addEventListener("click", () => {
+            loadSearchHistoryHeadings();
+            loadSearchHistory();
+        });
+        $("#applySearchHistoryFilter")?.addEventListener("click", () => {
+            state.searchHistoryOffset = 0;
+            loadSearchHistory();
+        });
+        $("#searchHistoryQuery")?.addEventListener("keydown", event => {
+            if (event.key === "Enter") {
+                event.preventDefault();
+                state.searchHistoryOffset = 0;
+                loadSearchHistory();
+            }
+        });
+        $("#searchHistoryHeadingFilter")?.addEventListener("change", () => {
+            state.searchHistoryOffset = 0;
+            loadSearchHistory();
+        });
+        $("#searchHistoryResultFilter")?.addEventListener("change", () => {
+            state.searchHistoryOffset = 0;
+            loadSearchHistory();
+        });
+        $("#prevSearchHistoryButton")?.addEventListener("click", () => {
+            state.searchHistoryOffset = Math.max(0, state.searchHistoryOffset - state.searchHistoryLimit);
+            loadSearchHistory();
+        });
+        $("#nextSearchHistoryButton")?.addEventListener("click", () => {
+            state.searchHistoryOffset += state.searchHistoryLimit;
+            loadSearchHistory();
+        });
         $("#documentSelect")?.addEventListener("change", async event => {
             state.documentId = event.target.value;
             state.documentSubheadingId = "";
@@ -402,6 +812,7 @@
         $("#prevChunksButton")?.addEventListener("click", () => { state.chunkOffset = Math.max(0, state.chunkOffset - state.chunkLimit); loadChunks(); });
         $("#nextChunksButton")?.addEventListener("click", () => { state.chunkOffset += state.chunkLimit; loadChunks(); });
         $("#saveChunkButton")?.addEventListener("click", saveChunk);
+        // CONSOLE REPORT PATCH: upload overlay
         const uploadForm = $("#uploadForm");
         uploadForm?.addEventListener("submit", async event => {
             event.preventDefault();
@@ -411,17 +822,30 @@
                 notify("warning", "Pilih PDF terlebih dahulu", "PDF update diperlukan untuk menentukan bagian yang akan diperbarui.");
                 return;
             }
+            const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+            if (!isPdf) {
+                notify("error", "Format tidak valid", "Silakan pilih dokumen PDF.");
+                return;
+            }
+
             const button = $("#uploadButton");
             const buttonLabel = button?.querySelector("span");
+            const loadingOverlay = $("#ingestLoading");
+            let data = null;
+            let operationError = null;
+
             if (button) button.disabled = true;
             if (buttonLabel) buttonLabel.textContent = "Memproses partial update…";
+            loadingOverlay?.classList.add("active");
+            loadingOverlay?.setAttribute("aria-hidden", "false");
+            document.body.classList.add("ak-ingest-busy");
+
             try {
                 const response = await fetch(uploadForm.action, {
                     method: "POST",
                     credentials: "same-origin",
                     body: new FormData(uploadForm),
                 });
-                let data;
                 try { data = await response.json(); }
                 catch { throw new Error(`Server mengembalikan respons tidak valid (${response.status}).`); }
                 if (!response.ok || data.success === false) {
@@ -429,17 +853,32 @@
                 }
                 uploadForm.reset();
                 fileInput?.dispatchEvent(new Event("change"));
-                const summary = data.result?.summary || {};
-                const detail = `Chunk baru: ${summary.chunks_created ?? 0}; diperbarui: ${summary.chunks_updated ?? 0}; tidak berubah: ${summary.chunks_unchanged ?? 0}. Tidak ada dokumen baru dibuat.`;
                 await Promise.all([loadSummary(), loadDocuments(), loadAudit()]);
                 if (state.documentId) await loadTree(state.documentId);
-                notify("success", "Partial update berhasil", detail);
             } catch (error) {
-                notify("error", "Gagal menerapkan update", error.message);
+                operationError = error;
             } finally {
+                // Tutup overlay SEBELUM SweetAlert ditampilkan agar tidak tertutup layer loading.
+                loadingOverlay?.classList.remove("active");
+                loadingOverlay?.setAttribute("aria-hidden", "true");
+                document.body.classList.remove("ak-ingest-busy");
                 if (button) button.disabled = false;
                 if (buttonLabel) buttonLabel.textContent = "Terapkan Update ke Dokumen Induk";
             }
+
+            if (operationError) {
+                notify("error", "Gagal menerapkan update", operationError.message);
+                return;
+            }
+            const summary = data?.result?.summary || {};
+            const detail = [
+                `Chunk baru: ${summary.chunks_created ?? 0}`,
+                `diperbarui: ${summary.chunks_updated ?? 0}`,
+                `tidak berubah: ${summary.chunks_unchanged ?? 0}`,
+                `embedding baru: ${summary.embedding_vectors_generated ?? "—"}`,
+                "dokumen baru: 0",
+            ].join(" · ");
+            notify("success", "Partial update berhasil", detail);
         });
         $("#closeChunkEditor")?.addEventListener("click", () => $("#chunkEditorDialog")?.close());
         $("#cancelChunkEdit")?.addEventListener("click", () => $("#chunkEditorDialog")?.close());

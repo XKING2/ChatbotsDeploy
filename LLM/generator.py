@@ -1,4 +1,4 @@
-"""Fast Gemini generator with ENV config, key validation rotation and model failover."""
+"""Fixed-model Gemini generator with API-key rotation and no model failover."""
 import os
 import threading
 import time
@@ -36,8 +36,12 @@ def _env_float(name, default):
         raise ValueError(f"{name} harus berupa angka.") from exc
 
 
-# Request batch berisi context cukup panjang; 15 detik terlalu agresif.
-TIMEOUT_SECONDS = max(60.0, _env_float("LLM_TIMEOUT_SECONDS", 60))
+# Timeout per percobaan. 60 detik x percobaan ulang terasa "hang"; 45 detik cukup untuk
+# prompt ~8-10 ribu token. Bisa diubah lewat LLM_TIMEOUT_SECONDS di .env.
+TIMEOUT_SECONDS = max(20.0, _env_float("LLM_TIMEOUT_SECONDS", 45))
+# Error 503/504/timeout dari Gemini biasanya sementara: coba ulang pada model & key yang sama.
+TRANSIENT_RETRIES = max(0, _env_int("LLM_TRANSIENT_RETRIES", 1))
+TRANSIENT_RETRY_DELAY = max(0.0, _env_float("LLM_TRANSIENT_RETRY_DELAY", 3))
 # google-genai >= 3.0 defaults Gemini Developer API to v1. Some preview models
 # (including gemini-3-flash-preview) are only exposed on v1beta.
 API_VERSION = (os.getenv("GOOGLE_GENAI_API_VERSION", "v1beta") or "v1beta").strip()
@@ -98,7 +102,7 @@ _fallback_raw = os.getenv("LLM_FALLBACK_MODELS")
 if _fallback_raw is None:
     _fallback_raw = "gemini-3.8-flash"
 _fallback_models = [x.strip() for x in _fallback_raw.split(",") if x.strip()]
-MODEL_CHAIN = list(dict.fromkeys([LLM_MODEL, *(resolve_model(x) for x in _fallback_models)]))
+MODEL_CHAIN = [LLM_MODEL]
 
 KEY_NAMES = (
     "GEMINI_API_KEY", "GEMINI_API_KEY_1", "GEMINI_API_KEY_2",
@@ -135,7 +139,7 @@ LAST_CALL = {}
 
 
 class LLMUnavailableError(RuntimeError):
-    """All configured Gemini models are temporarily unavailable."""
+    """The configured Gemini model is unavailable; model fallback is disabled."""
 
 
 def _thinking_level_for_model(model):
@@ -262,7 +266,7 @@ def _try_model(model, prompt):
     print(
         f"[Gemini] model={model} | prompt={len(prompt):,} karakter | "
         f"thinking={_thinking_label(model)} | timeout={TIMEOUT_SECONDS:g}s | "
-        f"fallback-models={len(MODEL_CHAIN)-1}"
+        "model-lock=ON"
     )
 
     for attempt in range(1, max_attempts + 1):
@@ -270,6 +274,7 @@ def _try_model(model, prompt):
         if key_name is None:
             break
         excluded.add(key_name)
+        transient_tries = 0
         while True:
             try:
                 print(f"[Gemini] {key_name} call {attempt}/{max_attempts} untuk {model}")
@@ -318,22 +323,29 @@ def _try_model(model, prompt):
                     _mark(key_name, model, cooldown)
                     print(
                         f"[Gemini] Kuota/rate limit pada model {model}; "
-                        "tidak mencoba key lain karena key satu project berbagi kuota. Pindah model."
+                        "tidak mencoba model atau provider lain; model dikunci sesuai LLM_MODEL."
                     )
                     return None
 
                 if _is_transient(error):
+                    transient_tries += 1
+                    if transient_tries <= TRANSIENT_RETRIES:
+                        wait = TRANSIENT_RETRY_DELAY * transient_tries
+                        print(f"[Gemini] Error sementara; coba ulang {transient_tries}/{TRANSIENT_RETRIES} "
+                              f"setelah {wait:g}s (model & key sama)")
+                        time.sleep(wait)
+                        continue
                     _mark(key_name, model, TRANSIENT_COOLDOWN)
                     print(
                         f"[Gemini] Server Gemini sedang sibuk/timeout pada {model}; "
-                        "tidak membuang waktu mencoba semua key. Pindah model fallback."
+                        "tidak mencoba model atau provider lain; model tetap dikunci sesuai LLM_MODEL."
                     )
                     return None
 
                 # Model tak tersedia/retired: fallback mungkin masih berfungsi.
                 msg = str(error).lower()
                 if _error_code(error) == 404 or "model not found" in msg or "model is not found" in msg:
-                    print(f"[Gemini] Model {model} tidak tersedia; coba model fallback.")
+                    print(f"[Gemini] Model {model} tidak tersedia; fallback model dinonaktifkan.")
                     return None
                 raise
 
@@ -363,5 +375,6 @@ def generate_answer(prompt: str) -> str:
             return answer
 
     raise LLMUnavailableError(
-        "Semua model Gemini pada MODEL_CHAIN sedang tidak tersedia atau gagal."
+        f"Model Gemini yang dikunci ({LLM_MODEL}) gagal atau tidak tersedia. "
+        "Perpindahan ke model lain dinonaktifkan. Periksa error Gemini di log di atas."
     )

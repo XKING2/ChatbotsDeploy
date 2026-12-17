@@ -1,10 +1,11 @@
 import json
+import os
 import time
 
 from retrival.retrieval_pipeline import RetrievalPipeline
 from LLM.context_formatter import format_context
 from LLM.prompt_builder import build_prompt
-from LLM.generator import generate_answer
+from LLM.generator import generate_answer, LLMUnavailableError
 from LLM.rate_limiter import RateLimiter
 
 
@@ -51,6 +52,28 @@ EMPTY_QUESTION_MESSAGE = (
 )
 
 SHOW_SEMANTIC_SCORE_IN_ANSWER = False
+
+# Batas chunk yang DIKIRIM ke LLM (prompt lebih pendek = jawaban lebih cepat, 504 lebih jarang).
+# Retrieval/evaluasi tetap memakai semua chunk; hanya prompt yang dipangkas dari urutan paling atas
+# (urutan reranker), sehingga chunk terbaik selalu ikut. 0 = tanpa batas.
+try:
+    LLM_MAX_CONTEXT_CHUNKS = int(os.getenv("LLM_MAX_CONTEXT_CHUNKS", "8"))
+except ValueError:
+    LLM_MAX_CONTEXT_CHUNKS = 8
+
+
+def _limit_llm_chunks(retrieval_result, limit):
+    """Salinan hasil retrieval dengan relevant_chunks dipangkas (katalog heading tidak dihitung)."""
+    if not limit or limit < 1:
+        return retrieval_result
+    chunks = retrieval_result.get("relevant_chunks") or []
+    catalog = [c for c in chunks if c.get("type") == "heading_catalog"]
+    real = [c for c in chunks if c.get("type") != "heading_catalog"]
+    if len(real) <= limit:
+        return retrieval_result
+    trimmed = dict(retrieval_result)
+    trimmed["relevant_chunks"] = catalog + real[:limit]
+    return trimmed
 
 
 def _semantic_scores(analysis):
@@ -183,7 +206,7 @@ class ImmigrationChatbot:
             context = "Tidak ada informasi relevan yang lolos validasi retrieval."
         else:
             t_mark = time.perf_counter()
-            context = format_context(retrieval_result)
+            context = format_context(_limit_llm_chunks(retrieval_result, LLM_MAX_CONTEXT_CHUNKS))
             t_format = time.perf_counter() - t_mark
 
             if not _context_has_content(context):
@@ -203,9 +226,16 @@ class ImmigrationChatbot:
                 t_rate_wait = time.perf_counter() - t_mark
 
                 t_mark = time.perf_counter()
-                answer = generate_answer(prompt)
+                try:
+                    answer = generate_answer(prompt)
+                    status = "found"
+                except LLMUnavailableError as exc:
+                    # Jangan jatuh ke HTTP 500: beri pesan gangguan yang rapi.
+                    print("LLM tidak tersedia:", exc)
+                    answer = SEARCH_ERROR_MESSAGE
+                    found = False
+                    status = "llm_unavailable"
                 t_llm = time.perf_counter() - t_mark
-                status = "found"
 
         timings = dict(retrieval_result.get("timings") or {})
         timings.update(
@@ -219,6 +249,7 @@ class ImmigrationChatbot:
 
         print("TIMINGS (detik)  :", {k: round(v, 2) for k, v in timings.items()})
         print("Prompt           :", len(prompt or ""), "karakter")
+        print("Chunk ke LLM     :", min(LLM_MAX_CONTEXT_CHUNKS or 10**6, len([x for x in retrieval_result.get("relevant_chunks") or [] if x.get("type") != "heading_catalog"])), "dari", len([x for x in retrieval_result.get("relevant_chunks") or [] if x.get("type") != "heading_catalog"]))
 
         if found and SHOW_SEMANTIC_SCORE_IN_ANSWER:
             answer = (

@@ -1,7 +1,8 @@
 {
   "day": "2026-12-16",
   "used": {
-    "34402d4a:models/gemini-embedding-2": 3
+    "34402d4a:models/gemini-embedding-2": 101,
+    "bf84dbaa:models/gemini-embedding-2": 71
   },
   "exhausted": {}
 }
