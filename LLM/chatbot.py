@@ -272,7 +272,7 @@ class ImmigrationChatbot:
             }
         )
 
-        llm_context_chunk_count = len(llm_chunks) if found and prompt else 0
+        llm_context_chunk_count = len(llm_chunks) if prompt else 0
 
         if found and SHOW_SEMANTIC_SCORE_IN_ANSWER:
             answer = (
