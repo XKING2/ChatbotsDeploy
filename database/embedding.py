@@ -11,7 +11,7 @@ from pathlib import Path
 
 from google import genai
 from google.genai import types
-from util.terminal_report import current_terminal_report, terminal_debug, terminal_note
+from util.terminal_report import current_terminal_report, terminal_debug, terminal_detail, terminal_note, terminal_stage
 
 import config as _cfg
 from config import EMBEDDING_MODEL_1
@@ -449,8 +449,17 @@ def _embed_unique(texts, batch_size, task_type, max_wait):
         batch = window_texts[:chosen_n]
         batch_tokens = sum(tokens_of[t] for t in batch)
         chosen.record(len(batch), batch_tokens)
+        terminal_detail("Jalur embedding aktif", chosen.name)
+        terminal_detail("Model embedding aktif", chosen.model)
+        terminal_detail("Jumlah teks dikirim", len(batch))
+        terminal_detail("Perkiraan token request", batch_tokens)
         try:
-            vectors = _call_api(chosen, batch, task_type)
+            with terminal_stage(
+                "Mengirim request ke Gemini Embedding",
+                "Model menerima teks query dan mengembalikan vektor numerik. Jika satu jalur gagal, pengelola embedding dapat mencoba jalur cadangan yang tersedia.",
+                component="database.embedding._call_api()",
+            ):
+                vectors = _call_api(chosen, batch, task_type)
         except EmbeddingCountMismatch as error:
             _log_embedding("Ukuran batch embedding tidak cocok; sistem beralih ke pemrosesan satu teks per permintaan.", level="warning")
             single_mode = True
@@ -502,10 +511,19 @@ def create_embeddings_batch(texts, batch_size=EMBEDDING_BATCH_SIZE, task_type=No
     if not isinstance(batch_size, int) or batch_size < 1:
         raise ValueError("batch_size harus berupa integer minimal 1.")
 
-    model = _get_routes()[0].model
+    routes = _get_routes()
+    model = routes[0].model
     cache = _get_cache()
     by_text = {}
     unique = list(dict.fromkeys(texts))
+
+    terminal_detail("Penyedia embedding", "Google Gemini Embedding API")
+    terminal_detail("Model embedding konfigurasi", model)
+    terminal_detail("Cache vektor", "SQLite aktif" if cache else "Nonaktif")
+    terminal_detail(
+        "Jalur API yang siap",
+        ", ".join(route.name for route in routes if route.usable()) or "Tidak ada jalur yang siap",
+    )
 
     if cache:
         keys = {t: VectorCache.make_key(model, task_type, t) for t in unique}
@@ -515,6 +533,8 @@ def create_embeddings_batch(texts, batch_size=EMBEDDING_BATCH_SIZE, task_type=No
                 by_text[text] = cached[key]
 
     missing = [t for t in unique if t not in by_text]
+    terminal_detail("Cache hit", f"{len(unique) - len(missing)} teks")
+    terminal_detail("Perlu request model", f"{len(missing)} teks")
     _log_embedding(
         f"Memproses {len(texts)} teks; {len(unique) - len(missing)} hasil ditemukan di cache dan {len(missing)} perlu dibuat."
     )
@@ -524,8 +544,12 @@ def create_embeddings_batch(texts, batch_size=EMBEDDING_BATCH_SIZE, task_type=No
     output = [by_text.get(t) for t in texts]
     failed = sum(1 for v in output if v is None)
     if failed:
+        terminal_detail("Vektor berhasil dibuat", len(output) - failed)
+        terminal_detail("Vektor gagal dibuat", failed)
         _log_embedding(f"{failed} teks belum berhasil dibuat embedding-nya.", level="warning")
         return output if allow_partial else None
+    terminal_detail("Vektor berhasil dibuat", len(output))
+    terminal_detail("Hasil akhir", "Seluruh query memiliki vektor valid")
     _log_embedding(f"Embedding selesai untuk {len(texts)} teks.")
     return output
 
