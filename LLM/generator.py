@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
-from util.terminal_report import terminal_debug, terminal_note
+from util.terminal_report import terminal_debug, terminal_detail, terminal_note
 
 # Railway sudah menyuntikkan Variables ke os.environ. Jangan biarkan .env lokal
 # yang ikut ter-deploy menimpa nilai Variables dari Railway.
@@ -269,6 +269,10 @@ def _try_model(model, prompt):
         f"Menggunakan model {model}. Permintaan dikirim dengan batas waktu "
         f"{TIMEOUT_SECONDS:g} detik."
     )
+    terminal_detail("Model AI yang dikonfigurasi", model)
+    terminal_detail("Kredensial API tersedia", len(KEYS))
+    terminal_detail("Batas waktu per request", f"{TIMEOUT_SECONDS:g} detik")
+    terminal_detail("Maksimum percobaan kredensial", max_attempts)
     terminal_debug("Mode pemrosesan AI", _thinking_label(model))
     terminal_debug("Ukuran instruksi", f"{len(prompt):,} karakter")
 
@@ -292,17 +296,20 @@ def _try_model(model, prompt):
                     raise RuntimeError("Gemini mengembalikan jawaban kosong")
                 elapsed = time.perf_counter() - started
                 usage = getattr(response, "usage_metadata", None)
+                terminal_note(f"Layanan AI selesai memproses permintaan dalam {elapsed:.2f} detik.")
+                terminal_detail("Model yang menghasilkan jawaban", model)
+                terminal_detail("Kredensial yang berhasil digunakan", key_name)
+                terminal_detail("Waktu respons Gemini", f"{elapsed:.2f} detik")
                 if usage:
-                    terminal_note(f"Layanan AI selesai memproses permintaan dalam {elapsed:.2f} detik.")
-                    if usage:
-                        terminal_debug(
-                            "Penggunaan token",
-                            f"masuk {getattr(usage, 'prompt_token_count', None)}, "
-                            f"keluar {getattr(usage, 'candidates_token_count', None)}, "
-                            f"thinking {getattr(usage, 'thoughts_token_count', None)}",
-                        )
-                else:
-                    terminal_note(f"Layanan AI selesai memproses permintaan dalam {elapsed:.2f} detik.")
+                    terminal_detail(
+                        "Token prompt / jawaban",
+                        f"{getattr(usage, 'prompt_token_count', '-')} / "
+                        f"{getattr(usage, 'candidates_token_count', '-')}",
+                    )
+                    terminal_debug(
+                        "Token thinking",
+                        getattr(usage, "thoughts_token_count", None),
+                    )
                 with _lock:
                     LAST_CALL.update({"model": model, "key": key_name})
                 return answer.strip()
@@ -385,6 +392,8 @@ def generate_answer(prompt: str) -> str:
     # Validasi saat benar-benar membutuhkan LLM, bukan ketika modul di-import.
     # Ini memungkinkan makeadmin.py mengimpor app.py tanpa harus memanggil Gemini.
     if not KEYS:
+        terminal_detail("Kredensial API tersedia", 0)
+        terminal_note("Tidak ada GEMINI_API_KEY yang dapat digunakan.", level="error")
         raise LLMUnavailableError(
             "GEMINI_API_KEY belum dikonfigurasi. Tambahkan GEMINI_API_KEY "
             "(dan opsional GEMINI_API_KEY_1 sampai _5) pada Railway Variables "
