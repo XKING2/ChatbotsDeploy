@@ -131,6 +131,12 @@ class ImmigrationChatbot:
         previous_heading = previous_heading or previous_entity
 
         if not isinstance(question, str) or not question.strip():
+            terminal_section(
+                "Input Pertanyaan & Query Embedding",
+                "Memeriksa apakah user sudah memberikan pertanyaan yang dapat diproses.",
+            )
+            terminal_note("Pertanyaan kosong atau bukan teks. Normalisasi, embedding, retrieval, dan LLM tidak dijalankan.", level="warning")
+            terminal_detail("Status query embedding", "Dilewati - input tidak valid")
             return {
                 "question": question,
                 "answer": EMPTY_QUESTION_MESSAGE,
