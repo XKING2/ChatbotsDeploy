@@ -11,6 +11,7 @@ from pathlib import Path
 
 from google import genai
 from google.genai import types
+from util.terminal_report import current_terminal_report, terminal_debug, terminal_note
 
 import config as _cfg
 from config import EMBEDDING_MODEL_1
@@ -172,7 +173,8 @@ def _get_cache():
             CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
             _cache = VectorCache(CACHE_FILE)
         except Exception as error:
-            print(f"[EMBEDDING] Cache dinonaktifkan: {type(error).__name__}: {error}")
+            _log_embedding(f"Cache embedding tidak dapat digunakan ({type(error).__name__}).", level="warning")
+            _log_embedding(str(error), technical=True)
             return None
     return _cache
 
@@ -333,6 +335,19 @@ def _ordered_routes():
     return routes[start:] + routes[:start]
 
 
+
+def _log_embedding(message: str, *, level: str = "info", technical: bool = False) -> None:
+    """Use friendly wording inside chatbot requests; retain ingestion logs otherwise."""
+    if current_terminal_report() is not None:
+        if technical:
+            terminal_debug("Embedding", message)
+        else:
+            terminal_note(message, level=level)
+        return
+    # Outside a chatbot request, keep embedding/ingestion diagnostics visible.
+    print(f"[EMBEDDING] {message}")
+
+
 # ============================================================
 # VALIDASI HASIL
 # ============================================================
@@ -363,7 +378,7 @@ def _validate_dimension(vectors):
     dimension = len(vectors[0])
     if _expected_dimension is None:
         _expected_dimension = dimension
-        print(f"[EMBEDDING] Dimensi vector ditetapkan: {dimension}")
+        _log_embedding(f"Dimensi representasi makna yang digunakan: {dimension} angka.", technical=True)
     elif dimension != _expected_dimension:
         raise ValueError(f"Dimensi embedding berubah: {dimension}, seharusnya {_expected_dimension}.")
 
@@ -420,13 +435,14 @@ def _embed_unique(texts, batch_size, task_type, max_wait):
 
         if chosen is None:
             if min_wait == math.inf:
-                print("[EMBEDDING] Semua route sudah habis kuota harian/tidak tersedia:")
-                print_status()
+                _log_embedding("Seluruh jalur layanan embedding sedang tidak tersedia atau kuotanya habis.", level="warning")
+                if current_terminal_report() is None:
+                    print_status()
                 break
             if min_wait > max_wait:
-                print(f"[EMBEDDING] Semua route sedang penuh (tunggu ~{min_wait:.0f} dtk > batas {max_wait} dtk).")
+                _log_embedding(f"Layanan embedding sedang penuh. Perkiraan waktu tunggu {min_wait:.0f} detik melebihi batas yang diizinkan.", level="warning")
                 break
-            print(f"[EMBEDDING] Menunggu {min_wait:.1f} detik (batas per menit)...")
+            _log_embedding(f"Batas permintaan embedding tercapai; menunggu {min_wait:.1f} detik.", level="warning")
             _sleep(min_wait)
             continue
 
@@ -436,16 +452,19 @@ def _embed_unique(texts, batch_size, task_type, max_wait):
         try:
             vectors = _call_api(chosen, batch, task_type)
         except EmbeddingCountMismatch as error:
-            print(f"[EMBEDDING] {error} -> beralih ke satu teks per request.")
+            _log_embedding("Ukuran batch embedding tidak cocok; sistem beralih ke pemrosesan satu teks per permintaan.", level="warning")
             single_mode = True
             continue
         except Exception as error:
             reason = chosen.handle_error(error)
             fail_streak += 1
-            print(f"[EMBEDDING] {chosen.name} gagal: {reason}\n"
-                  f"    Pesan: {type(error).__name__}: {str(error)[:300]}")
+            _log_embedding(
+                f"Jalur embedding {chosen.name} gagal ({type(error).__name__}); sistem akan mencoba jalur yang tersedia.",
+                level="warning",
+            )
+            _log_embedding(f"Detail kegagalan: {reason}", technical=True)
             if fail_streak >= MAX_CONSECUTIVE_FAILURES:
-                print("[EMBEDDING] Terlalu banyak kegagalan beruntun; berhenti (hasil yang selesai tersimpan).")
+                _log_embedding("Terlalu banyak kegagalan berturut-turut; proses embedding dihentikan.", level="error")
                 break
             continue
 
@@ -460,7 +479,7 @@ def _embed_unique(texts, batch_size, task_type, max_wait):
                 for t, v in zip(batch, vectors)
             )
         del todo[:len(batch)]
-        print(f"[EMBEDDING] {chosen.name} OK | {len(batch)} teks | selesai {len(results)}/{total}")
+        _log_embedding(f"Representasi makna berhasil dibuat untuk {len(batch)} teks.")
     return results
 
 
@@ -496,18 +515,18 @@ def create_embeddings_batch(texts, batch_size=EMBEDDING_BATCH_SIZE, task_type=No
                 by_text[text] = cached[key]
 
     missing = [t for t in unique if t not in by_text]
-    print(f"\n[EMBEDDING] Total teks: {len(texts)} | unik: {len(unique)} | "
-          f"dari cache: {len(unique) - len(missing)} | perlu dikirim: {len(missing)}")
+    _log_embedding(
+        f"Memproses {len(texts)} teks; {len(unique) - len(missing)} hasil ditemukan di cache dan {len(missing)} perlu dibuat."
+    )
     if missing:
         by_text.update(_embed_unique(missing, batch_size, task_type, max_wait))
 
     output = [by_text.get(t) for t in texts]
     failed = sum(1 for v in output if v is None)
     if failed:
-        print(f"[EMBEDDING] {failed} teks belum ter-embed. Jalankan ulang setelah kuota tersedia; "
-              "yang sudah selesai tidak diulang.")
+        _log_embedding(f"{failed} teks belum berhasil dibuat embedding-nya.", level="warning")
         return output if allow_partial else None
-    print(f"[EMBEDDING] SELESAI | teks: {len(texts)}")
+    _log_embedding(f"Embedding selesai untuk {len(texts)} teks.")
     return output
 
 

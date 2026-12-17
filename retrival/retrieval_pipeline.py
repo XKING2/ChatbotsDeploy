@@ -7,6 +7,7 @@ import time
 from .reranker import LocalReranker
 from .semantic_query_understanding import SemanticQueryUnderstanding
 from .semantic_retriever import SemanticRetriever
+from util.terminal_report import terminal_debug, terminal_detail, terminal_note, terminal_stage
 
 # Dibaca oleh collector evaluasi (sys.modules[...].RERANK_MODE dst.)
 RERANK_MODE = os.getenv("RETRIEVAL_RERANK", "local").strip().lower()   # local | none
@@ -170,6 +171,7 @@ class RetrievalPipeline:
     def retrieve(self, question, previous_heading=None, previous_heading_id=None,
                  top_k=None, previous_question=None, previous_context=None):
         if not isinstance(question, str) or not question.strip():
+            terminal_note("Pertanyaan kosong; pencarian tidak dijalankan.", level="warning")
             return self._empty("empty_query")
         requested_top_k = self.top_k if top_k is None else top_k
         if not isinstance(requested_top_k, int) or requested_top_k < 1:
@@ -177,69 +179,251 @@ class RetrievalPipeline:
 
         clock = time.perf_counter
         started, timings, errors = clock(), {}, []
-        if not self.normalizer_fn(question):
-            return self._empty("empty_query")
+
+        # 1. Pemeriksaan dan normalisasi pertanyaan.
+        mark = clock()
+        try:
+            with terminal_stage(
+                "Memeriksa pertanyaan",
+                "Memastikan pertanyaan dapat diproses dan merapikan penulisan tanpa menerjemahkan bahasa pengguna.",
+            ):
+                normalized_question = self.normalizer_fn(question)
+                terminal_detail("Pertanyaan siap diproses", normalized_question or "(kosong)")
+        except Exception as exc:
+            timings["normalization"] = clock() - mark
+            timings["retrieval_total"] = clock() - started
+            return self._empty(
+                "normalization_error", timings,
+                [f"{type(exc).__name__}: {exc}"],
+            )
+        if not normalized_question:
+            timings["normalization"] = clock() - mark
+            timings["retrieval_total"] = clock() - started
+            terminal_note("Pertanyaan tidak berisi teks yang dapat dicari.", level="warning")
+            return self._empty("empty_query", timings)
+        timings["normalization"] = clock() - mark
 
         # Perubahan dari panel Admin harus terlihat tanpa restart Flask.
         refresh_heading = getattr(self.heading_collection, "refresh_if_changed", None)
         if callable(refresh_heading) and refresh_heading():
             self.understanding.refresh_records()
+            terminal_note("Perubahan struktur Knowledge Base dimuat ulang dari SQLite.")
 
+        # 2. Ubah pertanyaan menjadi vektor agar dapat dibandingkan dengan isi Knowledge Base.
         mark = clock()
-        query_embedding = self.embedding_fn(question)
+        try:
+            with terminal_stage(
+                "Mengubah pertanyaan menjadi representasi angka",
+                "Model embedding mengubah makna pertanyaan menjadi vektor agar bisa dibandingkan secara semantik dengan data Knowledge Base.",
+            ):
+                query_embedding = self.embedding_fn(question)
+                if query_embedding is not None:
+                    try:
+                        terminal_detail("Ukuran representasi", f"{len(query_embedding)} angka")
+                    except (TypeError, ValueError):
+                        pass
+                else:
+                    terminal_note("Embedding tidak berhasil dibuat.", level="warning")
+        except Exception as exc:
+            timings["embedding"] = clock() - mark
+            timings["retrieval_total"] = clock() - started
+            return self._empty(
+                "embedding_failed", timings,
+                [f"{type(exc).__name__}: {exc}"],
+            )
         timings["embedding"] = clock() - mark
         if query_embedding is None:
             timings["retrieval_total"] = clock() - started
             return self._empty("embedding_failed", timings)
 
-        # 2. probe global (sekali; dipakai understanding dan retriever)
+        # 3. Probe global: pencarian awal tanpa membatasi heading.
         mark = clock()
         try:
-            probe = self.retriever.probe(query_embedding)
+            with terminal_stage(
+                "Mencari kandidat awal",
+                f"Sistem memeriksa hingga {getattr(self.retriever, 'probe_k', 'beberapa')} potongan dari seluruh layanan. Hasil awal ini juga membantu mengenali topik pertanyaan.",
+            ):
+                probe = self.retriever.probe(query_embedding)
+                terminal_detail("Kandidat awal ditemukan", len(probe))
         except Exception as exc:
+            timings["probe"] = clock() - mark
             timings["retrieval_total"] = clock() - started
-            return self._empty("search_error", timings, [f"probe: {type(exc).__name__}: {exc}"])
+            return self._empty(
+                "search_error", timings,
+                [f"probe: {type(exc).__name__}: {exc}"],
+            )
         timings["probe"] = clock() - mark
 
-        # 3. pemahaman query
+        # 4. Pahami maksud pertanyaan dan tentukan cakupan pencarian.
         mark = clock()
         try:
-            plan = self.understanding.analyze(question, query_embedding, chunk_probe=probe)
+            with terminal_stage(
+                "Memahami maksud pertanyaan",
+                "Sistem membandingkan pertanyaan dengan contoh maksud, nama Heading, Subheading, dan hasil pencarian awal untuk menentukan cakupan pencarian.",
+            ):
+                plan = self.understanding.analyze(
+                    question, query_embedding, chunk_probe=probe
+                )
+                scope = plan.get("query_scope", "broad")
+                scope_labels = {
+                    "specific": "Layanan/topik tertentu",
+                    "global": "Seluruh layanan (pencarian global)",
+                    "hybrid": "Beberapa aspek informasi",
+                    "multi_entity": "Beberapa layanan sekaligus",
+                    "broad": "Belum ada layanan spesifik yang terkonfirmasi",
+                }
+                intent_labels = {
+                    "global": "mencari informasi lintas layanan",
+                    "multi_entity": "mencari atau membandingkan beberapa layanan",
+                    "hybrid": "mencari beberapa aspek informasi",
+                    "specific": "mencari layanan tertentu",
+                    "uncertain": "maksud pertanyaan belum dapat dipastikan",
+                }
+                terminal_detail(
+                    "Maksud yang diperkirakan",
+                    intent_labels.get(plan.get("predicted_intent"), plan.get("predicted_intent") or "-"),
+                )
+                terminal_detail("Cakupan pencarian", scope_labels.get(scope, scope))
+                terminal_debug("Alasan pemilihan cakupan", plan.get("resolution_reason"))
+                terminal_debug("Skor kemiripan maksud", plan.get("intent_similarity"))
+                terminal_debug("Selisih skor maksud", plan.get("intent_margin"))
+                terminal_debug("Peringkat heading", plan.get("heading_ranking"))
+                entities = plan.get("entities") or []
+                if entities:
+                    terminal_detail(
+                        "Layanan yang dikenali",
+                        ", ".join(str(item.get("heading") or "-") for item in entities),
+                    )
+                facets = plan.get("facets") or []
+                if facets:
+                    terminal_detail(
+                        "Aspek yang dikenali",
+                        ", ".join(str(item.get("facet") or "-") for item in facets),
+                    )
+                if plan.get("scope_warning"):
+                    terminal_note(
+                        "Sistem menggunakan pencarian yang lebih luas karena layanan belum cukup meyakinkan.",
+                        level="warning",
+                    )
         except Exception as exc:
+            timings["query_understanding"] = clock() - mark
             timings["retrieval_total"] = clock() - started
-            return self._empty("understanding_error", timings, [f"{type(exc).__name__}: {exc}"])
+            return self._empty(
+                "understanding_error", timings,
+                [f"{type(exc).__name__}: {exc}"],
+            )
         timings["query_understanding"] = clock() - mark
 
-        # 4. kandidat
+        # 5. Ambil kandidat sesuai cakupan yang telah dipilih.
         mark = clock()
         try:
-            candidates = self.retriever.search(query_embedding, plan, probe=probe)
+            with terminal_stage(
+                "Mencari potongan informasi yang sesuai",
+                "Sistem mengambil teks dari SQLite berdasarkan cakupan pencarian. Untuk layanan spesifik, pencarian difokuskan ke Heading terpilih; untuk global, pencarian menjangkau banyak Heading.",
+            ):
+                candidates = self.retriever.search(
+                    query_embedding, plan, probe=probe
+                )
+                catalog_items = [
+                    item for item in candidates if item.get("type") == "heading_catalog"
+                ]
+                chunks = [
+                    item for item in candidates if item.get("type") != "heading_catalog"
+                ]
+                terminal_detail("Kandidat potongan informasi", len(chunks))
+                terminal_debug("ID kandidat", [item.get("id") for item in chunks[:20]])
+                terminal_detail("Indeks daftar Heading", "Disertakan" if catalog_items else "Tidak diperlukan")
         except Exception as exc:
+            timings["semantic_retrieval"] = clock() - mark
             timings["retrieval_total"] = clock() - started
-            return self._empty("search_error", timings, [f"{type(exc).__name__}: {exc}"], plan)
+            return self._empty(
+                "search_error", timings,
+                [f"{type(exc).__name__}: {exc}"], plan,
+            )
         timings["semantic_retrieval"] = clock() - mark
 
-        catalog_items = [i for i in candidates if i.get("type") == "heading_catalog"]
-        chunks = [i for i in candidates if i.get("type") != "heading_catalog"]
-
-        # 5. rerank (pertanyaan ASLI: cross-encoder multibahasa membaca kata aslinya)
+        # 6. Susun ulang kandidat dengan cross-encoder lokal.
         mark = clock()
-        if RERANK_MODE == "local":
-            ranked_chunks, rerank = self.reranker.rank(question, chunks)
-        else:
-            ranked_chunks = chunks
-            rerank = {"status": "disabled", "candidate_count": len(chunks)}
+        with terminal_stage(
+            "Menilai ulang relevansi informasi",
+            "Cross-encoder lokal membaca pertanyaan bersama isi setiap kandidat. Tahap ini membantu menempatkan potongan yang paling menjawab pertanyaan di urutan teratas.",
+        ):
+            if RERANK_MODE == "local":
+                ranked_chunks, rerank = self.reranker.rank(question, chunks)
+                try:
+                    from .local_reranker import MODEL_NAME
+                    reranker_name = MODEL_NAME
+                except Exception:
+                    reranker_name = "Cross-Encoder lokal"
+                terminal_detail("Metode", reranker_name)
+                terminal_detail("Kandidat yang dinilai", rerank.get("candidate_count", len(chunks)))
+                terminal_debug("Status cross-encoder", rerank.get("status"))
+                terminal_debug("Perubahan posisi kandidat", rerank.get("position_changes"))
+                if rerank.get("applied"):
+                    terminal_detail("Urutan berubah", rerank.get("changed_position_count", 0))
+                elif rerank.get("status") == "skipped_insufficient_candidates":
+                    terminal_note("Kandidat terlalu sedikit; pengurutan ulang tidak diperlukan.")
+                elif rerank.get("error"):
+                    terminal_note(
+                        "Pengurutan ulang mengalami kendala; urutan pencarian semantik tetap digunakan.",
+                        level="warning",
+                    )
+            else:
+                ranked_chunks = chunks
+                rerank = {"status": "disabled", "candidate_count": len(chunks)}
+                terminal_detail("Metode", "Pengurutan ulang dinonaktifkan")
         timings["reranking"] = clock() - mark
         if rerank.get("error"):
             errors.append(f"local_rerank: {rerank['error']}")
 
-        # 6. turunkan chunk FAQ/umum
-        ranked_chunks = self._demote_generic(ranked_chunks, plan)
+        # 7. FAQ/informasi umum diturunkan bila layanan spesifik sudah terkonfirmasi.
+        with terminal_stage(
+            "Memilih bukti yang akan digunakan",
+            "Sistem mempertahankan kandidat terbaik, mengatur batas jumlah hasil, dan menjaga asal Heading/Subheading setiap potongan agar informasi tidak tercampur.",
+        ):
+            before_demote = len(ranked_chunks)
+            ranked_chunks = self._demote_generic(ranked_chunks, plan)
+            if len(ranked_chunks) < before_demote:
+                terminal_detail("Penyesuaian hasil", "Informasi umum ditempatkan setelah layanan spesifik")
+            remaining = max(0, requested_top_k - len(catalog_items))
+            ranked = catalog_items[:requested_top_k] + ranked_chunks[:remaining]
+            context = self._context(plan, ranked)
+            found = bool(ranked)
 
-        remaining = max(0, requested_top_k - len(catalog_items))
-        ranked = catalog_items[:requested_top_k] + ranked_chunks[:remaining]
-        context = self._context(plan, ranked)
-        found = bool(ranked)
+            selected_chunks = [
+                item for item in ranked if item.get("type") == "chunk"
+            ]
+            terminal_detail("Potongan informasi terpilih", len(selected_chunks))
+            terminal_debug("Diagnostik kandidat", {
+                "probe_count": len(probe),
+                "candidate_count": len(chunks),
+                "rescued_count": sum(1 for item in chunks if item.get("selection_role") == "global_rescue"),
+                "final_chunk_count": len(selected_chunks),
+            })
+            for index, item in enumerate(selected_chunks[:3], start=1):
+                location = " > ".join(
+                    str(item.get(key)).strip()
+                    for key in ("heading", "subheading")
+                    if item.get(key)
+                )
+                chunk_index = item.get("chunk_index")
+                page_start = item.get("page_start")
+                page_end = item.get("page_end")
+                extra = []
+                if chunk_index is not None:
+                    extra.append(f"potongan {chunk_index}")
+                if page_start is not None:
+                    page = str(page_start)
+                    if page_end is not None and str(page_end) != page:
+                        page += f"-{page_end}"
+                    extra.append(f"halaman {page}")
+                if extra:
+                    location = f"{location} ({', '.join(extra)})" if location else ", ".join(extra)
+                if location:
+                    terminal_detail(f"Bukti teratas #{index}", location)
+            if not selected_chunks and not catalog_items:
+                terminal_note("Tidak ada potongan informasi yang dapat digunakan.", level="warning")
+
         timings["retrieval_total"] = clock() - started
 
         diagnostics = {

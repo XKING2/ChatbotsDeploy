@@ -1,5 +1,6 @@
 from userquery.query_normalizer import normalize_query
 from database.embedding import create_embedding
+from util.terminal_report import terminal_note
 
 
 # ============================================================
@@ -37,14 +38,14 @@ def create_query_embedding(query: str):
         embedding = create_embedding(embedding_text)
 
         if embedding is None:
-            print("[QUERY EMBEDDING] Gagal membuat embedding.")
+            terminal_note("Model embedding tidak menghasilkan representasi untuk pertanyaan.", level="warning")
             return None
 
         return embedding
 
     except Exception as error:
-        print(
-            f"[QUERY EMBEDDING] Error: "
-            f"{type(error).__name__}: {error}"
+        terminal_note(
+            f"Gagal membuat representasi pertanyaan ({type(error).__name__}).",
+            level="warning",
         )
         return None
