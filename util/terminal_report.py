@@ -277,7 +277,8 @@ def with_terminal_report(function: Callable) -> Callable:
     """Wrap one chatbot question in a single report; skip batch evaluation logs."""
     @wraps(function)
     def wrapped(self, question, *args, **kwargs):
-        evaluation = bool(kwargs.get("evaluation", False))
+        # evaluation berada pada argumen posisi ke-4 setelah self dan question.
+        evaluation = bool(kwargs.get("evaluation", args[3] if len(args) > 3 else False))
         if evaluation or not _env_enabled("CHATBOT_TERMINAL_REPORT", True):
             return function(self, question, *args, **kwargs)
 
