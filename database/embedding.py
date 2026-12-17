@@ -533,22 +533,26 @@ def create_embeddings_batch(texts, batch_size=EMBEDDING_BATCH_SIZE, task_type=No
                 by_text[text] = cached[key]
 
     missing = [t for t in unique if t not in by_text]
-    terminal_detail("Cache hit", f"{len(unique) - len(missing)} teks")
+    cache_hit_count = len(unique) - len(missing)
+    terminal_detail("Cache hit", f"{cache_hit_count} dari {len(unique)} teks unik")
     terminal_detail("Perlu request model", f"{len(missing)} teks")
     _log_embedding(
-        f"Memproses {len(texts)} teks; {len(unique) - len(missing)} hasil ditemukan di cache dan {len(missing)} perlu dibuat."
+        f"Memproses {len(texts)} teks; {cache_hit_count} hasil ditemukan di cache dan {len(missing)} perlu dibuat."
     )
     if missing:
         by_text.update(_embed_unique(missing, batch_size, task_type, max_wait))
 
+    newly_created_count = sum(1 for text in missing if by_text.get(text) is not None)
     output = [by_text.get(t) for t in texts]
-    failed = sum(1 for v in output if v is None)
+    failed = sum(1 for vector in output if vector is None)
+    terminal_detail("Vektor dari cache", f"{cache_hit_count} teks")
+    terminal_detail("Vektor baru dibuat", f"{newly_created_count} teks")
+    terminal_detail("Vektor siap digunakan", f"{len(output) - failed} dari {len(output)} teks")
     if failed:
-        terminal_detail("Vektor berhasil dibuat", len(output) - failed)
         terminal_detail("Vektor gagal dibuat", failed)
         _log_embedding(f"{failed} teks belum berhasil dibuat embedding-nya.", level="warning")
         return output if allow_partial else None
-    terminal_detail("Vektor berhasil dibuat", len(output))
+
     terminal_detail("Hasil akhir", "Seluruh query memiliki vektor valid")
     _log_embedding(f"Embedding selesai untuk {len(texts)} teks.")
     return output
