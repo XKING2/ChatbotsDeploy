@@ -228,7 +228,7 @@ class TerminalReport:
                 "warnings": 0,
                 "group": group,
             }
-            indent = self._indent()
+            indent = self._indent(1 if self._stage_stack else 0)
             self._print()
             if group:
                 self._print(f"{indent}ALUR UTAMA | {title.upper()}")
