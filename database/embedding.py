@@ -344,6 +344,7 @@ def _log_embedding(message: str, *, level: str = "info", technical: bool = False
         else:
             terminal_note(message, level=level)
         return
+    # Outside a chatbot request, keep embedding/ingestion diagnostics visible.
     print(f"[EMBEDDING] {message}")
 
 
