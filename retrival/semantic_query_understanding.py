@@ -579,30 +579,7 @@ class SemanticQueryUnderstanding:
             terminal_debug("Jumlah record alias", alias_count)
             terminal_debug("Peringkat Heading lengkap", ranked[:10])
 
-        # 3. Facet/Subheading: only search facets under confirmed service candidates.
-        scope_hint, entities_hint, _ = self._decide_scope(intent, ranked)
-        with terminal_stage(
-            "Pencocokan Subheading atau aspek layanan",
-            "Setelah kandidat Heading diperoleh, sistem mencari Subheading yang paling dekat secara semantic hanya di dalam Heading yang sudah terkonfirmasi.",
-            component="SemanticQueryUnderstanding._match_facets()",
-        ):
-            entity_ids_hint = [row["heading_id"] for row in entities_hint]
-            facets = (
-                self._match_facets(query_embedding, entity_ids_hint, self.max_facets)
-                if scope_hint in {"specific", "multi_entity"} else []
-            )
-            if facets:
-                terminal_detail(
-                    "Subheading/aspek terpilih",
-                    ", ".join(dict.fromkeys(str(row.get("facet")) for row in facets)),
-                )
-                terminal_detail("Jumlah aspek cocok", len(facets))
-            elif scope_hint in {"specific", "multi_entity"}:
-                terminal_detail("Hasil Subheading", "Tidak ada aspek yang melewati batas kecocokan")
-            else:
-                terminal_detail("Hasil Subheading", "Tidak dibatasi ke layanan tertentu pada scope ini")
-
-        # 4. Resolve final search scope from semantic intent and channel agreement.
+        # 3. Resolve scope once, then use its confirmed services to restrict facets.
         with terminal_stage(
             "Menentukan scope pencarian",
             "Menggabungkan intent dan bukti Heading. Sistem hanya memakai scope spesifik bila bukti beberapa kanal mendukung layanan tersebut; bila belum kuat, pencarian dibuat lebih luas.",
@@ -616,10 +593,27 @@ class SemanticQueryUnderstanding:
                 "Heading terkonfirmasi",
                 ", ".join(row.get("heading", "-") for row in entities) if entities else "Tidak ada Heading yang dipastikan",
             )
-            terminal_detail(
-                "Aspek/Subheading",
-                ", ".join(dict.fromkeys(row.get("facet", "") for row in facets if row.get("facet"))) or "-",
+
+        # 4. Match Subheading only inside confirmed Heading candidates.
+        with terminal_stage(
+            "Pencocokan Subheading atau aspek layanan",
+            "Setelah scope dan Heading dipastikan, sistem mencari Subheading yang paling dekat secara semantic hanya di dalam Heading terpilih.",
+            component="SemanticQueryUnderstanding._match_facets()",
+        ):
+            facets = (
+                self._match_facets(query_embedding, entity_ids, self.max_facets)
+                if scope in {"specific", "multi_entity"} else []
             )
+            if facets:
+                terminal_detail(
+                    "Subheading/aspek terpilih",
+                    ", ".join(dict.fromkeys(str(row.get("facet")) for row in facets)),
+                )
+                terminal_detail("Jumlah aspek cocok", len(facets))
+            elif scope in {"specific", "multi_entity"}:
+                terminal_detail("Hasil Subheading", "Tidak ada aspek yang melewati batas kecocokan")
+            else:
+                terminal_detail("Hasil Subheading", "Tidak dibatasi ke layanan tertentu pada scope ini")
 
         scope_warning = None
         if scope == "broad":
