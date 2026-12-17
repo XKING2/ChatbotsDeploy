@@ -7,7 +7,7 @@ import time
 from .reranker import LocalReranker
 from .semantic_query_understanding import SemanticQueryUnderstanding
 from .semantic_retriever import SemanticRetriever
-from util.terminal_report import terminal_debug, terminal_detail, terminal_note, terminal_stage
+from util.terminal_report import terminal_debug, terminal_detail, terminal_note, terminal_section, terminal_stage
 
 # Dibaca oleh collector evaluasi (sys.modules[...].RERANK_MODE dst.)
 RERANK_MODE = os.getenv("RETRIEVAL_RERANK", "local").strip().lower()   # local | none
@@ -180,12 +180,25 @@ class RetrievalPipeline:
         clock = time.perf_counter
         started, timings, errors = clock(), {}, []
 
+        terminal_section(
+            "Input Pertanyaan & Query Embedding",
+            "Kelompok ini memvalidasi pertanyaan, merapikan teks, menyiapkan instruksi embedding, lalu mengubah pertanyaan menjadi vektor makna.",
+        )
+        terminal_detail("Input pertanyaan user", question)
+        terminal_detail(
+            "Jenis percakapan",
+            "Pertanyaan lanjutan" if previous_question or previous_context else "Pertanyaan baru",
+        )
+        terminal_detail("Heading dari percakapan sebelumnya", previous_heading or "-")
+        terminal_detail("Backend Knowledge Base", self.storage_backend.upper())
+
         # 1. Pemeriksaan dan normalisasi pertanyaan.
         mark = clock()
         try:
             with terminal_stage(
-                "Memeriksa pertanyaan",
-                "Memastikan pertanyaan dapat diproses dan merapikan penulisan tanpa menerjemahkan bahasa pengguna.",
+                "Validasi dan normalisasi pertanyaan",
+                "Memastikan teks tidak kosong, membersihkan format penulisan, dan mempertahankan bahasa asli pengguna.",
+                component="RetrievalPipeline.retrieve() -> normalizer_fn",
             ):
                 normalized_question = self.normalizer_fn(question)
                 terminal_detail("Pertanyaan siap diproses", normalized_question or "(kosong)")
@@ -213,8 +226,9 @@ class RetrievalPipeline:
         mark = clock()
         try:
             with terminal_stage(
-                "Mengubah pertanyaan menjadi representasi angka",
-                "Model embedding mengubah makna pertanyaan menjadi vektor agar bisa dibandingkan secara semantik dengan data Knowledge Base.",
+                "Generate query embedding",
+                "Mengubah pertanyaan yang sudah dinormalisasi menjadi vektor angka agar maknanya dapat dibandingkan dengan vektor pada Knowledge Base.",
+                component="RetrievalPipeline.retrieve() -> embedding_fn",
             ):
                 query_embedding = self.embedding_fn(question)
                 if query_embedding is not None:
@@ -236,15 +250,30 @@ class RetrievalPipeline:
             timings["retrieval_total"] = clock() - started
             return self._empty("embedding_failed", timings)
 
+        terminal_section(
+            "Retrieval & Semantic Understanding",
+            "Kelompok ini mencari kandidat dari Knowledge Base, memahami intent secara semantic, menentukan Heading/Subheading, mengambil chunk, melakukan reranking, dan memilih bukti.",
+        )
+
         # 3. Probe global: pencarian awal tanpa membatasi heading.
         mark = clock()
         try:
             with terminal_stage(
-                "Mencari kandidat awal",
-                f"Sistem memeriksa hingga {getattr(self.retriever, 'probe_k', 'beberapa')} potongan dari seluruh layanan. Hasil awal ini juga membantu mengenali topik pertanyaan.",
+                "Probe awal ke seluruh chunk",
+                f"Mencari hingga {getattr(self.retriever, 'probe_k', 'beberapa')} chunk tanpa filter Heading. Kandidat awal juga menjadi salah satu bukti untuk menentukan layanan yang paling sesuai.",
+                component="SemanticRetriever.probe() -> chunk_collection.query()",
             ):
                 probe = self.retriever.probe(query_embedding)
+                terminal_detail("Database pencarian", self.storage_backend.upper())
+                terminal_detail("Batas probe", getattr(self.retriever, "probe_k", "-"))
                 terminal_detail("Kandidat awal ditemukan", len(probe))
+                if probe:
+                    top = probe[0]
+                    terminal_detail(
+                        "Kandidat teratas",
+                        " > ".join(str(top.get(k)) for k in ("heading", "subheading") if top.get(k)) or top.get("id"),
+                    )
+                    terminal_debug("Skor kandidat teratas", top.get("score"))
         except Exception as exc:
             timings["probe"] = clock() - mark
             timings["retrieval_total"] = clock() - started
@@ -258,8 +287,9 @@ class RetrievalPipeline:
         mark = clock()
         try:
             with terminal_stage(
-                "Memahami maksud pertanyaan",
-                "Sistem membandingkan pertanyaan dengan contoh maksud, nama Heading, Subheading, dan hasil pencarian awal untuk menentukan cakupan pencarian.",
+                "Semantic query understanding",
+                "Sistem mengenali intent pertanyaan, mencocokkan makna dengan nama Heading/Alias/Subheading, menggabungkan petunjuk semantic, lalu menentukan scope pencarian.",
+                component="SemanticQueryUnderstanding.analyze()",
             ):
                 plan = self.understanding.analyze(
                     question, query_embedding, chunk_probe=probe
@@ -284,6 +314,7 @@ class RetrievalPipeline:
                     intent_labels.get(plan.get("predicted_intent"), plan.get("predicted_intent") or "-"),
                 )
                 terminal_detail("Cakupan pencarian", scope_labels.get(scope, scope))
+                terminal_detail("Alasan keputusan scope", plan.get("resolution_reason"))
                 terminal_debug("Alasan pemilihan cakupan", plan.get("resolution_reason"))
                 terminal_debug("Skor kemiripan maksud", plan.get("intent_similarity"))
                 terminal_debug("Selisih skor maksud", plan.get("intent_margin"))
@@ -330,9 +361,17 @@ class RetrievalPipeline:
                 chunks = [
                     item for item in candidates if item.get("type") != "heading_catalog"
                 ]
-                terminal_detail("Kandidat potongan informasi", len(chunks))
+                terminal_detail("Strategi pencarian", {
+                    "specific": "Pencarian chunk difokuskan pada Heading terpilih, dengan rescue kandidat global.",
+                    "multi_entity": "Pencarian dilakukan per Heading yang terkonfirmasi.",
+                    "global": "Pencarian lintas Heading dengan pembatasan sebaran hasil per Heading.",
+                    "broad": "Pencarian global tanpa filter Heading yang dipastikan.",
+                    "hybrid": "Pencarian berdasarkan cakupan semantic yang terdeteksi.",
+                }.get(plan.get("query_scope"), "Pencarian semantic mengikuti query plan."))
+                terminal_detail("Database", self.storage_backend.upper())
+                terminal_detail("Kandidat chunk ditemukan", len(chunks))
+                terminal_detail("Indeks Heading disertakan", "Ya" if catalog_items else "Tidak")
                 terminal_debug("ID kandidat", [item.get("id") for item in chunks[:20]])
-                terminal_detail("Indeks daftar Heading", "Disertakan" if catalog_items else "Tidak diperlukan")
         except Exception as exc:
             timings["semantic_retrieval"] = clock() - mark
             timings["retrieval_total"] = clock() - started
@@ -345,8 +384,9 @@ class RetrievalPipeline:
         # 6. Susun ulang kandidat dengan cross-encoder lokal.
         mark = clock()
         with terminal_stage(
-            "Menilai ulang relevansi informasi",
-            "Cross-encoder lokal membaca pertanyaan bersama isi setiap kandidat. Tahap ini membantu menempatkan potongan yang paling menjawab pertanyaan di urutan teratas.",
+            "Local cross-encoder reranking",
+            "Cross-encoder lokal membaca pasangan pertanyaan dan isi setiap kandidat, lalu menata ulang urutan supaya chunk yang paling menjawab pertanyaan berada di atas.",
+            component="LocalReranker.rank() -> local_reranker.local_rerank()",
         ):
             if RERANK_MODE == "local":
                 ranked_chunks, rerank = self.reranker.rank(question, chunks)
@@ -357,7 +397,12 @@ class RetrievalPipeline:
                     reranker_name = "Cross-Encoder lokal"
                 terminal_detail("Metode", reranker_name)
                 terminal_detail("Kandidat yang dinilai", rerank.get("candidate_count", len(chunks)))
-                terminal_debug("Status cross-encoder", rerank.get("status"))
+                terminal_detail("Status cross-encoder", {
+                    "success": "Berhasil diterapkan",
+                    "skipped_insufficient_candidates": "Dilewati karena kandidat kurang dari dua",
+                    "error": "Gagal; urutan semantic awal dipertahankan",
+                }.get(rerank.get("status"), rerank.get("status")))
+                terminal_debug("Status cross-encoder teknis", rerank.get("status"))
                 terminal_debug("Perubahan posisi kandidat", rerank.get("position_changes"))
                 if rerank.get("applied"):
                     terminal_detail("Urutan berubah", rerank.get("changed_position_count", 0))
@@ -378,8 +423,9 @@ class RetrievalPipeline:
 
         # 7. FAQ/informasi umum diturunkan bila layanan spesifik sudah terkonfirmasi.
         with terminal_stage(
-            "Memilih bukti yang akan digunakan",
-            "Sistem mempertahankan kandidat terbaik, mengatur batas jumlah hasil, dan menjaga asal Heading/Subheading setiap potongan agar informasi tidak tercampur.",
+            "Seleksi bukti dan provenance",
+            "Sistem menetapkan chunk akhir, menerapkan batas jumlah hasil, serta mempertahankan asal dokumen, Heading, Subheading, nomor chunk, dan halaman.",
+            component="RetrievalPipeline._demote_generic() + RetrievalPipeline._context()",
         ):
             before_demote = len(ranked_chunks)
             ranked_chunks = self._demote_generic(ranked_chunks, plan)
