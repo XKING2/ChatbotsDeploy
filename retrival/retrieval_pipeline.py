@@ -185,11 +185,6 @@ class RetrievalPipeline:
             "Kelompok ini memvalidasi pertanyaan, merapikan teks, menyiapkan instruksi embedding, lalu mengubah pertanyaan menjadi vektor makna.",
         )
         terminal_detail("Input pertanyaan user", question)
-        terminal_detail(
-            "Jenis percakapan",
-            "Pertanyaan lanjutan" if previous_question or previous_context else "Pertanyaan baru",
-        )
-        terminal_detail("Heading dari percakapan sebelumnya", previous_heading or "-")
         terminal_detail("Backend Knowledge Base", self.storage_backend.upper())
 
         # 1. Pemeriksaan dan normalisasi pertanyaan.
