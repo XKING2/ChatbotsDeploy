@@ -19,7 +19,8 @@ _ACTIVE_REPORT: ContextVar["TerminalReport | None"] = ContextVar(
 )
 
 _TIMING_LABELS = {
-    "embedding": "Membuat embedding pertanyaan",
+    "normalization": "Memeriksa dan merapikan pertanyaan",
+    "embedding": "Membuat representasi makna pertanyaan",
     "probe": "Pencarian kandidat awal",
     "query_understanding": "Memahami maksud pertanyaan",
     "semantic_retrieval": "Mencari potongan informasi",
@@ -115,6 +116,12 @@ class TerminalReport:
         labels = {"info": "INFO", "warning": "PERHATIAN", "error": "GAGAL"}
         label = labels.get(level, "INFO")
         self._print(f"     [{label}] {self._short(message, 240)}")
+
+    def debug(self, label: str, value: Any) -> None:
+        """Show implementation details only when verbose mode is enabled."""
+        if not self.enabled or not self.verbose or value is None:
+            return
+        self.detail(f"[TEKNIS] {label}", value)
 
     def stage(self, title: str, purpose: str = ""):
         """Return a context manager that prints a stage and its elapsed time."""
@@ -258,6 +265,12 @@ def terminal_note(message: str, level: str = "info", fallback_prefix: str = "[Ch
         report.note(message, level=level)
     elif _env_enabled("CHATBOT_TERMINAL_REPORT", True):
         print(f"{fallback_prefix} {message}", flush=True)
+
+
+def terminal_debug(label: str, value: Any) -> None:
+    report = current_terminal_report()
+    if report is not None:
+        report.debug(label, value)
 
 
 def with_terminal_report(function: Callable) -> Callable:
