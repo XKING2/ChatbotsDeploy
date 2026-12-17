@@ -170,7 +170,13 @@ class ImmigrationChatbot:
             "LLM & Pembentukan Jawaban",
             "Kelompok ini memeriksa bukti retrieval, membentuk context JSON, menyusun instruksi/prompt, mengatur antrean API, lalu meminta Gemini menghasilkan jawaban.",
         )
-        terminal_detail("Status retrieval sebelum LLM", retrieval_result.get("status"))
+        terminal_detail("Status retrieval sebelum LLM", {
+            "found": "Bukti ditemukan; context dapat disiapkan untuk LLM",
+            "not_found": "Bukti yang cocok belum ditemukan",
+            "search_error": "Pencarian mengalami error",
+            "embedding_failed": "Query embedding gagal",
+            "understanding_error": "Pemahaman semantic mengalami error",
+        }.get(retrieval_result.get("status"), retrieval_result.get("status")))
         terminal_detail("Pertanyaan yang diproses", effective_question)
         terminal_detail(
             "Konteks percakapan",
