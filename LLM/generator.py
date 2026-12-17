@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
+from util.terminal_report import terminal_detail, terminal_note
 
 # Railway sudah menyuntikkan Variables ke os.environ. Jangan biarkan .env lokal
 # yang ikut ter-deploy menimpa nilai Variables dari Railway.
@@ -263,11 +264,12 @@ def _try_model(model, prompt):
     last_error = None
     max_attempts = MAX_KEY_ATTEMPTS
 
-    print(
-        f"[Gemini] model={model} | prompt={len(prompt):,} karakter | "
-        f"thinking={_thinking_label(model)} | timeout={TIMEOUT_SECONDS:g}s | "
-        "model-lock=ON"
+    terminal_note(
+        f"Menggunakan model {model}. Permintaan dikirim dengan batas waktu "
+        f"{TIMEOUT_SECONDS:g} detik."
     )
+    terminal_detail("Mode pemrosesan AI", _thinking_label(model))
+    terminal_detail("Ukuran instruksi", f"{len(prompt):,} karakter")
 
     for attempt in range(1, max_attempts + 1):
         key_name = _pick_key(model, excluded)
@@ -277,7 +279,9 @@ def _try_model(model, prompt):
         transient_tries = 0
         while True:
             try:
-                print(f"[Gemini] {key_name} call {attempt}/{max_attempts} untuk {model}")
+                terminal_note(
+                    f"Menghubungi layanan AI (percobaan {attempt} dari {max_attempts})."
+                )
                 started = time.perf_counter()
                 response = CLIENTS[key_name].models.generate_content(
                     model=model, contents=prompt, config=config
@@ -288,42 +292,50 @@ def _try_model(model, prompt):
                 elapsed = time.perf_counter() - started
                 usage = getattr(response, "usage_metadata", None)
                 if usage:
-                    print(
-                        "[Gemini] Selesai %.2fs | input=%s output=%s thoughts=%s" % (
-                            elapsed,
-                            getattr(usage, "prompt_token_count", None),
-                            getattr(usage, "candidates_token_count", None),
-                            getattr(usage, "thoughts_token_count", None),
+                    terminal_note(f"Layanan AI selesai memproses permintaan dalam {elapsed:.2f} detik.")
+                    if usage:
+                        terminal_detail(
+                            "Penggunaan token",
+                            f"masuk {getattr(usage, 'prompt_token_count', None)}, "
+                            f"keluar {getattr(usage, 'candidates_token_count', None)}",
                         )
-                    )
                 else:
-                    print(f"[Gemini] Selesai dalam {elapsed:.2f} detik")
+                    terminal_note(f"Layanan AI selesai memproses permintaan dalam {elapsed:.2f} detik.")
                 with _lock:
                     LAST_CALL.update({"model": model, "key": key_name})
                 return answer.strip()
 
             except Exception as error:
                 last_error = error
-                print(f"[Gemini] ERROR {key_name}: {type(error).__name__}: {str(error)[:220]}")
+                terminal_note(
+                    f"Layanan AI mengembalikan kendala: {type(error).__name__}.",
+                    level="warning",
+                )
 
                 if thinking and _is_thinking_rejected(error):
                     thinking = False
                     config = _make_config(model, thinking=False)
-                    print("[Gemini] Ulang satu kali tanpa thinking config")
+                    terminal_note(
+                        "Pengaturan pemrosesan lanjutan tidak didukung; sistem mencoba ulang dengan pengaturan standar.",
+                        level="warning",
+                    )
                     continue
 
                 if _is_invalid_key(error):
                     with _lock:
                         _dead_keys.add(key_name)
-                    print(f"[Gemini] {key_name} ditolak; pindah key karena error autentikasi")
+                    terminal_note(
+                        "Kredensial layanan AI ditolak. Sistem mencoba kredensial lain yang tersedia.",
+                        level="warning",
+                    )
                     break
 
                 if _is_quota(error):
                     cooldown = _next_daily_reset_seconds() if _is_daily_quota(error) else RATE_LIMIT_COOLDOWN
                     _mark(key_name, model, cooldown)
-                    print(
-                        f"[Gemini] Kuota/rate limit pada model {model}; "
-                        "tidak mencoba model atau provider lain; model dikunci sesuai LLM_MODEL."
+                    terminal_note(
+                        "Batas penggunaan layanan AI tercapai. Sistem tidak berpindah model atau penyedia layanan.",
+                        level="warning",
                     )
                     return None
 
@@ -331,26 +343,36 @@ def _try_model(model, prompt):
                     transient_tries += 1
                     if transient_tries <= TRANSIENT_RETRIES:
                         wait = TRANSIENT_RETRY_DELAY * transient_tries
-                        print(f"[Gemini] Error sementara; coba ulang {transient_tries}/{TRANSIENT_RETRIES} "
-                              f"setelah {wait:g}s (model & key sama)")
+                        terminal_note(
+                            f"Server AI sedang sibuk. Sistem mencoba ulang dalam {wait:g} detik "
+                            f"(percobaan ulang {transient_tries}/{TRANSIENT_RETRIES}).",
+                            level="warning",
+                        )
                         time.sleep(wait)
                         continue
                     _mark(key_name, model, TRANSIENT_COOLDOWN)
-                    print(
-                        f"[Gemini] Server Gemini sedang sibuk/timeout pada {model}; "
-                        "tidak mencoba model atau provider lain; model tetap dikunci sesuai LLM_MODEL."
+                    terminal_note(
+                        "Server AI sedang sibuk atau melewati batas waktu. "
+                        "Model yang dikonfigurasi tetap dipertahankan.",
+                        level="warning",
                     )
                     return None
 
                 # Model tak tersedia/retired: fallback mungkin masih berfungsi.
                 msg = str(error).lower()
                 if _error_code(error) == 404 or "model not found" in msg or "model is not found" in msg:
-                    print(f"[Gemini] Model {model} tidak tersedia; fallback model dinonaktifkan.")
+                    terminal_note(
+                        f"Model AI {model} tidak tersedia. Perpindahan ke model lain dinonaktifkan.",
+                        level="error",
+                    )
                     return None
                 raise
 
     if last_error:
-        print(f"[Gemini] {model} gagal; key autentikasi yang tersisa sudah dicoba.")
+        terminal_note(
+            "Semua kredensial yang tersedia untuk model AI ini sudah dicoba.",
+            level="error",
+        )
     return None
 
 
@@ -371,7 +393,7 @@ def generate_answer(prompt: str) -> str:
         answer = _try_model(model, prompt)
         if answer is not None:
             if index:
-                print(f"[Gemini] Berhasil memakai model fallback: {model}")
+                terminal_note(f"Jawaban berhasil dibuat menggunakan model {model}.")
             return answer
 
     raise LLMUnavailableError(
