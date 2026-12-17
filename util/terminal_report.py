@@ -16,9 +16,9 @@ _ACTIVE_REPORT: ContextVar["TerminalReport | None"] = ContextVar(
 
 _TIMING_LABELS = {
     "normalization": "Validasi dan normalisasi pertanyaan",
-    "embedding": "Query embedding",
+    "embedding": "Pembuatan query embedding",
     "probe": "Pencarian kandidat awal",
-    "query_understanding": "Semantic query understanding",
+    "query_understanding": "Analisis semantic query",
     "semantic_retrieval": "Pencarian chunk sesuai scope",
     "reranking": "Local cross-encoder reranking",
     "retrieval_total": "Total proses retrieval",
@@ -48,6 +48,7 @@ _STATUS_LABELS = {
     "context_empty": "SELESAI - context tidak berisi bukti yang dapat digunakan",
     "llm_unavailable": "SEBAGIAN - retrieval berhasil, tetapi layanan LLM gagal",
     "empty_query": "BUTUH INPUT - pertanyaan kosong",
+    "empty_question": "BUTUH INPUT - pertanyaan kosong atau tidak valid",
     "unknown": "STATUS TIDAK DIKENAL",
 }
 
@@ -112,14 +113,15 @@ class TerminalReport:
     def _print(message: str = "") -> None:
         print(message, flush=True)
 
-    def _indent(self) -> str:
-        return "     " + ("  " * max(0, len(self._stage_stack) - 1))
+    def _indent(self, extra: int = 0) -> str:
+        depth = max(0, len(self._stage_stack) - 1) + max(0, extra)
+        return "  " + ("  " * depth)
 
     def detail(self, label: str, value: Any) -> None:
         if not self.enabled or value is None or value == "":
             return
         rendered = self._short(value, 360)
-        prefix = f"{self._indent()}{label:<25}: "
+        prefix = f"{self._indent(1)}{label:<28}: "
         available = max(20, 88 - len(prefix))
         wrapped = textwrap.wrap(rendered, width=available) or [""]
         self._print(prefix + wrapped[0])
@@ -131,7 +133,7 @@ class TerminalReport:
             return
         labels = {"info": "INFO", "warning": "PERHATIAN", "error": "GAGAL"}
         label = labels.get(level, "INFO")
-        self._print(f"{self._indent()}[{label}] {self._short(message, 360)}")
+        self._print(f"{self._indent(1)}[{label}] {self._short(message, 360)}")
         target = self._stage_stack[-1] if self._stage_stack else self._current_section
         if target is not None:
             if level == "error":
@@ -162,8 +164,9 @@ class TerminalReport:
         self._print()
         self._line("-")
         self._print(
-            f"RINGKASAN BAGIAN {section['number']:02d} | {status} | "
-            f"{section['steps']} langkah | {elapsed:.2f} detik"
+            f"RINGKASAN BAGIAN {section['number']:02d} | "
+            f"STATUS: {status} | JUMLAH PROSES: {section['steps']} | "
+            f"DURASI: {elapsed:.2f} detik"
         )
         self._current_section = None
 
@@ -185,11 +188,25 @@ class TerminalReport:
         self._line("=")
         self._print(f"BAGIAN {self._section_number:02d} | {title.upper()}")
         if purpose:
-            self._print(f"Tujuan: {self._short(purpose, 360)}")
+            wrapped = textwrap.wrap(self._short(purpose, 500), width=78) or [""]
+            self._print(f"  Fokus: {wrapped[0]}")
+            for line in wrapped[1:]:
+                self._print(f"         {line}")
         self._line("=")
 
-    def stage(self, title: str, purpose: str = "", component: str = ""):
-        """Return a context manager that prints one named, timed sub-process."""
+    def stage(
+        self,
+        title: str,
+        purpose: str = "",
+        component: str = "",
+        *,
+        group: bool = False,
+    ):
+        """Return a context manager that prints one named, timed sub-process.
+
+        A group is a parent process whose child steps provide its detailed trace.
+        Parent groups are not included in the numbered step count.
+        """
         from contextlib import contextmanager
 
         @contextmanager
@@ -198,24 +215,34 @@ class TerminalReport:
                 yield
                 return
 
-            self._step_number += 1
-            number = self._step_number
+            number = None
+            if not group:
+                self._step_number += 1
+                number = self._step_number
+                if self._current_section is not None:
+                    self._current_section["steps"] += 1
+
             started = time.perf_counter()
             state: dict[str, Any] = {
                 "failed": False,
                 "warnings": 0,
+                "group": group,
             }
-            if self._current_section is not None:
-                self._current_section["steps"] += 1
-
             indent = self._indent()
             self._print()
-            self._print(f"{indent}[LANGKAH {number:02d}] {title.upper()}")
+            if group:
+                self._print(f"{indent}ALUR UTAMA | {title.upper()}")
+            else:
+                self._print(f"{indent}[LANGKAH {number:02d}] {title.upper()}")
+
             if component:
-                self._print(f"{indent}Komponen / fungsi : {self._short(component, 240)}")
+                label = "Fungsi utama      " if group else "Komponen / fungsi "
+                self._print(f"{indent}{label}: {self._short(component, 240)}")
             if purpose:
-                self._print(f"{indent}Tujuan            : {self._short(purpose, 360)}")
-            self._print(f"{indent}Status            : SEDANG DIKERJAKAN")
+                wrapped = textwrap.wrap(self._short(purpose, 360), width=78) or [""]
+                self._print(f"{indent}Tujuan            : {wrapped[0]}")
+                for line in wrapped[1:]:
+                    self._print(f"{indent}                    {line}")
 
             self._stage_stack.append(state)
             try:
@@ -224,18 +251,19 @@ class TerminalReport:
                 state["failed"] = True
                 elapsed = time.perf_counter() - started
                 message = self._short(f"{type(exc).__name__}: {exc}", 240)
-                self._print(f"{self._indent()}Hasil             : {message}")
-                self._print(f"{self._indent()}Status akhir      : GAGAL | {elapsed:.2f} detik")
+                result_label = "HASIL ALUR UTAMA" if group else "HASIL"
+                self._print(f"{self._indent(1)}{result_label}: GAGAL - {message}")
+                self._print(f"{self._indent(1)}DURASI: {elapsed:.2f} detik")
                 raise
             else:
                 elapsed = time.perf_counter() - started
                 status = self._status_for(state)
-                self._print(f"{self._indent()}Status akhir      : {status} | {elapsed:.2f} detik")
+                result_label = "HASIL ALUR UTAMA" if group else "HASIL"
+                self._print(f"{self._indent(1)}{result_label}: {status}")
+                self._print(f"{self._indent(1)}DURASI: {elapsed:.2f} detik")
             finally:
                 self._stage_stack.pop()
                 if self._stage_stack:
-                    # A nested request may fail but be recovered by a backup route.
-                    # Treat that as a warning unless the exception escapes the parent.
                     parent = self._stage_stack[-1]
                     if state.get("failed") or state.get("warnings"):
                         parent["warnings"] = parent.get("warnings", 0) + max(
@@ -283,16 +311,18 @@ class TerminalReport:
         self.detail("Status akhir", final_status)
 
         scope = result.get("query_scope") or retrieval.get("query_scope")
-        self.detail("Cakupan retrieval", _SCOPE_LABELS.get(str(scope), str(scope or "-")))
+        if scope:
+            self.detail("Cakupan pencarian", _SCOPE_LABELS.get(str(scope), str(scope)))
+
         headings = result.get("selected_headings") or []
         if headings:
-            self.detail("Heading terpilih", ", ".join(str(x) for x in headings[:8]))
+            self.detail("Heading terpilih", ", ".join(str(x) for x in headings[:5]))
 
         chunks = [
             item for item in (retrieval.get("relevant_chunks") or [])
             if isinstance(item, dict) and item.get("type") == "chunk"
         ]
-        self.detail("Chunk hasil retrieval", len(chunks))
+        self.detail("Chunk yang ditemukan", len(chunks))
         if result.get("llm_context_chunk_count") is not None:
             self.detail("Chunk yang dikirim ke LLM", result["llm_context_chunk_count"])
 
@@ -304,7 +334,7 @@ class TerminalReport:
                 if best.get(key)
             )
             if source:
-                self.detail("Sumber teratas", source)
+                self.detail("Bukti dengan peringkat tertinggi", source)
 
         rerank = retrieval.get("local_rerank_diagnostics") or {}
         if rerank:
@@ -312,24 +342,27 @@ class TerminalReport:
             model = rerank.get("local_rerank_model") or "-"
             status = rerank.get("local_rerank_status") or "-"
             self.detail(
-                "Status reranking",
+                "Hasil reranking",
                 f"{'Diterapkan' if applied else 'Tidak diterapkan'} | {status} | {model}",
             )
 
         answer = result.get("answer")
         if isinstance(answer, str) and answer.strip():
-            self.detail("Hasil jawaban", self._short(answer, 280))
+            self.detail("Jawaban chatbot", self._short(answer, 280))
 
         self._print()
-        self._print("RINCIAN DURASI")
+        self._print("RINCIAN DURASI PROSES")
+        shown_total = False
         for key, label in _TIMING_LABELS.items():
             value = timings.get(key)
             if isinstance(value, (int, float)):
-                self._print(f"  {label:<45} {value:>8.2f} detik")
+                self._print(f"  {label:<44} {value:>8.2f} detik")
+                if key == "total":
+                    shown_total = True
 
-        total = time.perf_counter() - self.started
-        if not isinstance(timings.get("total"), (int, float)):
-            self._print(f"  {'Total waktu chatbot':<45} {total:>8.2f} detik")
+        if not shown_total:
+            total = time.perf_counter() - self.started
+            self._print(f"  {'Total waktu pemrosesan chatbot':<44} {total:>8.2f} detik")
 
         self._line("=")
 
@@ -344,13 +377,19 @@ def terminal_section(title: str, purpose: str = "") -> None:
         report.section(title, purpose)
 
 
-def terminal_stage(title: str, purpose: str = "", component: str = ""):
+def terminal_stage(
+    title: str,
+    purpose: str = "",
+    component: str = "",
+    *,
+    group: bool = False,
+):
     """A no-op stage when no chatbot request is being reported."""
     from contextlib import nullcontext
 
     report = current_terminal_report()
     return (
-        report.stage(title, purpose, component)
+        report.stage(title, purpose, component, group=group)
         if report is not None
         else nullcontext()
     )
@@ -362,7 +401,11 @@ def terminal_detail(label: str, value: Any) -> None:
         report.detail(label, value)
 
 
-def terminal_note(message: str, level: str = "info", fallback_prefix: str = "[Chatbot]") -> None:
+def terminal_note(
+    message: str,
+    level: str = "info",
+    fallback_prefix: str = "[Chatbot]",
+) -> None:
     report = current_terminal_report()
     if report is not None:
         report.note(message, level=level)
