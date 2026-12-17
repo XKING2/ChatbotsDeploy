@@ -173,7 +173,8 @@ def _get_cache():
             CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
             _cache = VectorCache(CACHE_FILE)
         except Exception as error:
-            print(f"[EMBEDDING] Cache dinonaktifkan: {type(error).__name__}: {error}")
+            _log_embedding(f"Cache embedding tidak dapat digunakan ({type(error).__name__}).", level="warning")
+            _log_embedding(str(error), technical=True)
             return None
     return _cache
 
