@@ -240,8 +240,13 @@ class SemanticQueryUnderstanding:
         records["heading_catalog"] = list(unique_catalog.values())
         return records
 
+    def refresh_records(self) -> dict:
+        """Reload Heading/Subheading/Alias vectors after the SQLite KB changes."""
+        self._records = self._load_heading_records()
+        return self._records
+
     def get_heading_catalog(self) -> list[dict]:
-        """Return unique top-level headings indexed in ChromaDB."""
+        """Return unique top-level headings indexed in SQLite Knowledge Base."""
         return [dict(item) for item in self._records.get("heading_catalog", [])]
 
     def _read_disk_cache(self):

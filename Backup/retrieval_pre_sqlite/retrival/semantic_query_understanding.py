@@ -1,0 +1,565 @@
+"""Semantic intent, entity, and facet matching with reusable intent vectors.
+
+No keyword-marker routing is used here. The intent is selected by cosine
+similarity against multilingual reference embeddings. Entity/facet vectors are
+read from the heading collection at initialization.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import tempfile
+import threading
+from typing import Callable, Dict, Iterable, Optional
+
+import numpy as np
+
+
+DEFAULT_INTENT_REFERENCES = {
+    "specific": (
+        "A user asks for one particular piece of information about one named or "
+        "clearly identifiable immigration service. This includes asking what a "
+        "service is, its meaning, purpose, eligibility, requirements, documents, "
+        "procedure, duration, or fee. Indonesian examples: Apa itu Golden Visa? "
+        "Apa pengertian layanan ini? Apa persyaratan perpanjangan VoA? Berapa "
+        "biaya perpanjangan ITAS? English: What is this immigration service? "
+        "What documents are required for this service? Japanese: このサービスとは何ですか。 "
+        "Chinese: 这项服务是什么？ Russian: Что представляет собой эта услуга?"
+    ),
+    "global": (
+        "A user asks for a broad overview, a catalogue, a list, or information "
+        "covering immigration services in general, without focusing on just one "
+        "named service. Indonesian: Apa saja layanan yang tersedia di kantor "
+        "imigrasi? Sebutkan berbagai layanan keimigrasian. English: What "
+        "immigration services are available? Give an overview of the services. "
+        "Japanese: 利用できる入国管理サービスには何がありますか。 "
+        "Chinese: 移民局提供哪些服务？ Russian: Какие иммиграционные услуги доступны?"
+    ),
+    "multi_entity": (
+        "A user asks about two or more different immigration services together, "
+        "compares them, contrasts them, or asks for their differences. Indonesian: "
+        "Bandingkan layanan VOA dan ITAS. Apa perbedaan KITAP dan ITAS? English: "
+        "Compare two immigration services. What are the differences between "
+        "VOA and ITAS? Japanese: 二つの入国管理サービスを比較してください。 "
+        "Chinese: 比较两种移民服务有什么区别？ Russian: Сравните две иммиграционные услуги."
+    ),
+    "hybrid": (
+        "A user asks for two or more different information aspects about one "
+        "immigration service in the same question. Examples are cost and "
+        "procedure, requirements and duration, or documents and fees for the "
+        "same service. Indonesian: Berapa biaya dan bagaimana prosedurnya untuk "
+        "perpanjangan ITAS? Apa syarat dan berapa lama proses layanan ini? "
+        "English: Explain the fee and procedure for one service. Japanese: "
+        "一つのサービスの費用と手順を教えてください。 "
+        "Chinese: 这项服务的费用和办理流程是什么？ "
+        "Russian: Каковы стоимость и порядок оформления одной услуги?"
+    ),
+}
+
+_CACHE_FORMAT_VERSION = 1
+_PROCESS_CACHE: dict[str, dict[str, list[float]]] = {}
+_PROCESS_CACHE_LOCK = threading.RLock()
+
+
+def _default_cache_path() -> Optional[str]:
+    """Persistent cache path for the project's real embedding provider."""
+    try:
+        from config import DATA_DIR
+        return os.path.join(DATA_DIR, ".cache", "retrieval_v2_intent_vectors.json")
+    except Exception:
+        return None
+
+
+def _embedding_model_signature(embedding_fn) -> str:
+    parts = [
+        getattr(embedding_fn, "__module__", "unknown"),
+        getattr(embedding_fn, "__qualname__", getattr(embedding_fn, "__name__", "unknown")),
+    ]
+    try:
+        import config
+        parts.extend([
+            str(getattr(config, "EMBEDDING_MODEL_1", "")),
+            str(getattr(config, "EMBEDDING_MODEL_2", "")),
+        ])
+    except Exception:
+        pass
+    return "|".join(parts)
+
+
+def _references_fingerprint(references: Dict[str, str]) -> str:
+    payload = json.dumps(references, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _as_vector(value) -> list[float]:
+    vector = np.asarray(value, dtype=np.float32).reshape(-1)
+    if vector.size == 0 or not np.all(np.isfinite(vector)):
+        raise ValueError("Embedding referensi kosong atau mengandung nilai tidak valid.")
+    return [float(x) for x in vector]
+
+
+class SemanticQueryUnderstanding:
+    def __init__(
+        self,
+        heading_collection,
+        embedding_fn: Optional[Callable[[str], Optional[Iterable[float]]]] = None,
+        intent_references: Optional[Dict[str, str]] = None,
+        intent_min_similarity: float = 0.55,
+        intent_min_margin: float = 0.01,
+        entity_min_similarity: float = 0.30,
+        facet_min_similarity: float = 0.25,
+        max_entities: int = 3,
+        max_facets: int = 4,
+        intent_cache_path: Optional[str] = None,
+        rrf_k: int = 10,
+        agree_rank: int = 3,
+        agree_channels: int = 2,
+        dominance_gap: float = 0.03,
+    ):
+        if embedding_fn is None:
+            from userquery.query_embedding import create_query_embedding
+            embedding_fn = create_query_embedding
+
+        # RetrievalPipeline passes its resolved provider explicitly. Detect that
+        # provider by its import identity so the default project path still gets
+        # the persistent disk cache.
+        use_default_embedding = (
+            getattr(embedding_fn, "__module__", "") == "userquery.query_embedding"
+            and getattr(embedding_fn, "__name__", "") == "create_query_embedding"
+        )
+
+        self.heading_collection = heading_collection
+        self.embedding_fn = embedding_fn
+        self.intent_references = intent_references or DEFAULT_INTENT_REFERENCES
+        self.intent_min_similarity = float(intent_min_similarity)
+        self.intent_min_margin = float(intent_min_margin)
+        self.entity_min_similarity = float(entity_min_similarity)
+        self.facet_min_similarity = float(facet_min_similarity)
+        self.max_entities = max(1, int(max_entities))
+        self.max_facets = max(1, int(max_facets))
+        self.rrf_k = max(1, int(rrf_k))               # makin kecil, peringkat atas makin berpengaruh
+        self.agree_rank = max(1, int(agree_rank))     # "kanal setuju" = heading di peringkat <= ini
+        self.agree_channels = max(1, int(agree_channels))  # jumlah kanal yang harus setuju
+        self.dominance_gap = float(dominance_gap)      # selisih kosinus heading #1 vs #2 agar dianggap dominan
+
+        # Use disk cache only for the project's configured provider by default.
+        # Tests/custom embedders can explicitly pass intent_cache_path.
+        self.intent_cache_path = intent_cache_path
+        if self.intent_cache_path is None and use_default_embedding:
+            self.intent_cache_path = _default_cache_path()
+
+        model_signature = _embedding_model_signature(embedding_fn)
+        refs_hash = _references_fingerprint(self.intent_references)
+        self._cache_key = hashlib.sha256(
+            f"{model_signature}|{refs_hash}|v{_CACHE_FORMAT_VERSION}".encode("utf-8")
+        ).hexdigest()
+        self._intent_vectors = None
+        self.cache_diagnostics = {
+            "status": "not_loaded",
+            "path": self.intent_cache_path,
+            "embedding_model_signature": model_signature,
+        }
+        self._records = self._load_heading_records()
+
+    @staticmethod
+    def cosine_similarity(left, right) -> Optional[float]:
+        if left is None or right is None:
+            return None
+        try:
+            a = np.asarray(left, dtype=np.float32).reshape(-1)
+            b = np.asarray(right, dtype=np.float32).reshape(-1)
+        except (TypeError, ValueError):
+            return None
+        if a.size == 0 or a.size != b.size:
+            return None
+        an = float(np.linalg.norm(a))
+        bn = float(np.linalg.norm(b))
+        if an == 0.0 or bn == 0.0:
+            return None
+        return float(np.dot(a, b) / (an * bn))
+
+    def _load_heading_records(self) -> dict:
+        data = self.heading_collection.get(
+            include=["documents", "metadatas", "embeddings"]
+        )
+        records = {"entity": [], "facet": []}
+        heading_catalog = []
+        ids = data.get("ids") or []
+        docs = data.get("documents") or []
+        metadatas = data.get("metadatas") or []
+        embeddings = data.get("embeddings")
+        embeddings = [] if embeddings is None else embeddings
+
+        heading_names = {}
+        for record_id, document, metadata in zip(ids, docs, metadatas):
+            metadata = metadata or {}
+            if metadata.get("type") == "heading":
+                heading_id = str(metadata.get("heading_id") or record_id)
+                heading_name = str(metadata.get("heading") or document or heading_id)
+                heading_names[heading_id] = heading_name
+                heading_catalog.append({
+                    "heading_id": heading_id,
+                    "heading": heading_name,
+                })
+
+        # Stable de-duplication in case a malformed index repeats a heading id.
+        unique_catalog = {}
+        for item in heading_catalog:
+            unique_catalog.setdefault(item["heading_id"], item)
+
+        for index, (record_id, document, metadata) in enumerate(zip(ids, docs, metadatas)):
+            metadata = metadata or {}
+            vector = embeddings[index] if index < len(embeddings) else None
+            if vector is None:
+                continue
+
+            record_type = metadata.get("type")
+            heading_id = str(metadata.get("heading_id") or "")
+            if record_type in {"heading", "alias"} and heading_id:
+                records["entity"].append({
+                    "record_id": str(record_id),
+                    "heading_id": heading_id,
+                    "name": heading_names.get(
+                        heading_id,
+                        str(metadata.get("heading") or document or heading_id),
+                    ),
+                    "matched_text": str(document or ""),
+                    "record_type": record_type,
+                    "embedding": vector,
+                })
+            elif record_type == "subheading" and heading_id:
+                records["facet"].append({
+                    "record_id": str(record_id),
+                    "heading_id": heading_id,
+                    "subheading_id": str(metadata.get("subheading_id") or record_id),
+                    "name": str(metadata.get("subheading") or document or ""),
+                    "embedding": vector,
+                })
+
+        records["heading_catalog"] = list(unique_catalog.values())
+        return records
+
+    def get_heading_catalog(self) -> list[dict]:
+        """Return unique top-level headings indexed in ChromaDB."""
+        return [dict(item) for item in self._records.get("heading_catalog", [])]
+
+    def _read_disk_cache(self):
+        path = self.intent_cache_path
+        if not path or not os.path.isfile(path):
+            return None
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                payload = json.load(handle)
+            if payload.get("format_version") != _CACHE_FORMAT_VERSION:
+                return None
+            if payload.get("cache_key") != self._cache_key:
+                return None
+            vectors = payload.get("vectors") or {}
+            if set(vectors) != set(self.intent_references):
+                return None
+            checked = {name: _as_vector(vector) for name, vector in vectors.items()}
+            dimensions = {len(vector) for vector in checked.values()}
+            if len(dimensions) != 1:
+                return None
+            return checked
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            return None
+
+    def _write_disk_cache(self, vectors):
+        path = self.intent_cache_path
+        if not path:
+            return
+        directory = os.path.dirname(path) or "."
+        os.makedirs(directory, exist_ok=True)
+        payload = {
+            "format_version": _CACHE_FORMAT_VERSION,
+            "cache_key": self._cache_key,
+            "vectors": vectors,
+        }
+        fd, temp_path = tempfile.mkstemp(prefix="intent_vectors_", suffix=".tmp", dir=directory)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle, ensure_ascii=False)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temp_path, path)
+        finally:
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+
+    def _get_intent_vectors(self):
+        if self._intent_vectors is not None:
+            return self._intent_vectors
+
+        with _PROCESS_CACHE_LOCK:
+            cached = _PROCESS_CACHE.get(self._cache_key)
+            if cached is not None:
+                self._intent_vectors = cached
+                self.cache_diagnostics["status"] = "process_memory_hit"
+                return self._intent_vectors
+
+            disk_vectors = self._read_disk_cache()
+            if disk_vectors is not None:
+                self._intent_vectors = disk_vectors
+                _PROCESS_CACHE[self._cache_key] = disk_vectors
+                self.cache_diagnostics["status"] = "disk_cache_hit"
+                return self._intent_vectors
+
+            vectors = {}
+            for intent, reference_text in self.intent_references.items():
+                raw_vector = self.embedding_fn(reference_text)
+                if raw_vector is None:
+                    raise RuntimeError(
+                        f"Gagal membuat embedding referensi intent '{intent}'."
+                    )
+                vectors[intent] = _as_vector(raw_vector)
+
+            dimensions = {len(vector) for vector in vectors.values()}
+            if len(dimensions) != 1:
+                raise RuntimeError(
+                    f"Dimensi embedding referensi tidak konsisten: {sorted(dimensions)}"
+                )
+
+            self._intent_vectors = vectors
+            _PROCESS_CACHE[self._cache_key] = vectors
+            self._write_disk_cache(vectors)
+            self.cache_diagnostics["status"] = "created_and_saved" if self.intent_cache_path else "created_memory_only"
+            self.cache_diagnostics["vector_count"] = len(vectors)
+            self.cache_diagnostics["dimension"] = next(iter(dimensions))
+            return self._intent_vectors
+
+    def _classify_intent(self, query_embedding):
+        vectors = self._get_intent_vectors()
+        scores = {
+            intent: self.cosine_similarity(query_embedding, vector)
+            for intent, vector in vectors.items()
+        }
+        valid = {key: value for key, value in scores.items() if value is not None}
+        if not valid:
+            raise RuntimeError("Tidak ada skor semantic intent yang valid.")
+
+        ordered = sorted(valid.items(), key=lambda item: item[1], reverse=True)
+        best_intent, best_score = ordered[0]
+        second_score = ordered[1][1] if len(ordered) > 1 else None
+        margin = best_score - second_score if second_score is not None else None
+
+        reasons = []
+        if best_score < self.intent_min_similarity:
+            reasons.append("low_similarity")
+        if margin is not None and margin < self.intent_min_margin:
+            reasons.append("low_margin")
+
+        uncertain = bool(reasons)
+        return {
+            "intent": "uncertain" if uncertain else best_intent,
+            "predicted_intent": best_intent,
+            "uncertain": uncertain,
+            "uncertainty_reasons": reasons,
+            "scores": scores,
+            "similarity": best_score,
+            "margin": margin,
+        }
+
+    def _match_entities(self, query_embedding, limit):
+        by_heading = {}
+        for record in self._records["entity"]:
+            score = self.cosine_similarity(query_embedding, record["embedding"])
+            if score is None:
+                continue
+            heading_id = record["heading_id"]
+            current = by_heading.get(heading_id)
+            if current is None or score > current["similarity"]:
+                by_heading[heading_id] = {
+                    "heading_id": heading_id,
+                    "heading": record["name"],
+                    "similarity": score,
+                    "matched_by": record["record_type"],
+                    "matched_text": record["matched_text"],
+                }
+        ranked = sorted(by_heading.values(), key=lambda row: row["similarity"], reverse=True)
+        return [row for row in ranked if row["similarity"] >= self.entity_min_similarity][:limit]
+
+    def _match_facets(self, query_embedding, heading_ids, limit):
+        allowed = set(heading_ids or [])
+        # An unresolved entity must not accidentally search facets from every service.
+        if not allowed:
+            return []
+        by_subheading = {}
+        for record in self._records["facet"]:
+            if record["heading_id"] not in allowed:
+                continue
+            score = self.cosine_similarity(query_embedding, record["embedding"])
+            if score is None or score < self.facet_min_similarity:
+                continue
+            key = (record["heading_id"], record["subheading_id"])
+            current = by_subheading.get(key)
+            if current is None or score > current["similarity"]:
+                by_subheading[key] = {
+                    "heading_id": record["heading_id"],
+                    "subheading_id": record["subheading_id"],
+                    "facet": record["name"],
+                    "similarity": score,
+                }
+        ranked = sorted(by_subheading.values(), key=lambda row: row["similarity"], reverse=True)
+        return ranked[:limit]
+
+    # ------------------------------------------------------------------
+    # Peringkat heading multi-kanal (RRF)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _channel(rows):
+        """rows = [(heading_id, cosine)] -> {heading_id: (peringkat terbaik, kedekatan 0..1)}.
+
+        Kedekatan = skor relatif terhadap rentang skor di kanal itu (min-max), sehingga
+        kandidat peringkat bawah tidak menyaingi kandidat yang benar-benar menonjol.
+        """
+        best = {}
+        for heading_id, score in rows:
+            if heading_id and score is not None and (
+                    heading_id not in best or score > best[heading_id]):
+                best[heading_id] = score
+        if not best:
+            return {}
+        values = list(best.values())
+        low, high = min(values), max(values)
+        ordered = sorted(best.items(), key=lambda pair: pair[1], reverse=True)
+        out = {}
+        for position, (heading_id, score) in enumerate(ordered, start=1):
+            closeness = 1.0 if high - low < 1e-6 else (score - low) / (high - low)
+            out[heading_id] = (position, closeness, score)
+        return out
+
+    def rank_headings(self, query_embedding, chunk_probe=None):
+        """Heading terbaik dari TIGA kanal: heading/alias, subheading, dan chunk global.
+
+        Satu kanal (hanya kemiripan nama heading) mudah salah; tiga kanal yang setuju
+        jauh lebih andal, dan hasilnya tidak bergantung pada ambang skor tetap.
+        """
+        heading_rows, sub_rows = [], []
+        names = {}
+        for record in self._records["entity"]:
+            names[record["heading_id"]] = record["name"]
+            heading_rows.append((record["heading_id"],
+                                 self.cosine_similarity(query_embedding, record["embedding"])))
+        for record in self._records["facet"]:
+            sub_rows.append((record["heading_id"],
+                             self.cosine_similarity(query_embedding, record["embedding"])))
+        chunk_rows = [(item.get("heading_id"), item.get("score")) for item in (chunk_probe or [])
+                      if item.get("heading_id")]
+        for item in chunk_probe or []:
+            if item.get("heading_id") and item.get("heading"):
+                names.setdefault(str(item["heading_id"]), item["heading"])
+
+        channels = {
+            "heading": self._channel(heading_rows),
+            "subheading": self._channel(sub_rows),
+            "chunk": self._channel(chunk_rows),
+        }
+        total = len(self._records.get("heading_catalog") or names)
+        agree_rank = min(self.agree_rank, max(1, total // 3))
+        ranked = []
+        for heading_id in {h for votes in channels.values() for h in votes}:
+            votes = {c: v[heading_id] for c, v in channels.items() if heading_id in v}
+            weighted = sum(
+                (0.5 + 0.5 * closeness) / (self.rrf_k + rank)
+                for rank, closeness, _ in votes.values()
+            )
+            ranks = {c: rank for c, (rank, _, _) in votes.items()}
+            ranked.append({
+                "heading_id": heading_id,
+                "heading": names.get(heading_id, heading_id),
+                "similarity": max(score for _, _, score in votes.values()),
+                # kemiripan NAMA heading saja (kanal heading/alias); dipakai untuk dominasi
+                "name_similarity": votes["heading"][2] if "heading" in votes else 0.0,
+                "rrf_score": weighted,
+                "channel_ranks": ranks,
+                "agreeing_channels": sum(1 for r in ranks.values() if r <= agree_rank),
+                "matched_by": ",".join(sorted(ranks)),
+            })
+        ranked.sort(key=lambda row: (-row["rrf_score"], -row["agreeing_channels"],
+                                     -row["similarity"], row["heading_id"]))
+        return ranked
+
+    def _decide_scope(self, intent, ranked):
+        """Putuskan scope. Intent hanya PETUNJUK; bukti entity (nama layanan) menang.
+
+        Aturan:
+        - multi_entity: intent multi_entity yang jelas DAN >= 2 heading terkonfirmasi.
+        - global      : intent global yang jelas DAN tidak ada heading yang terkonfirmasi sekaligus dominan.
+        - specific    : heading teratas dikonfirmasi >= 2 kanal (pertanyaan menyebut layanan tertentu),
+                        walaupun intent "uncertain".
+        - broad       : tidak ada layanan terkonfirmasi (jangan memaksa filter heading).
+        """
+        if not ranked:
+            return "global" if intent["intent"] == "global" else "broad", [], "no_heading_candidates"
+        confirmed = [row for row in ranked if row["agreeing_channels"] >= self.agree_channels]
+        top_confirmed = bool(confirmed) and confirmed[0]["heading_id"] == ranked[0]["heading_id"]
+        # "Dominan": heading teratas jelas lebih kuat daripada yang kedua. Pertanyaan umum
+        # ("layanan apa saja") dekat dengan SEMUA heading sehingga tidak ada yang dominan,
+        # walaupun satu heading kebetulan berada di peringkat 1 pada beberapa kanal.
+        second = ranked[1] if len(ranked) > 1 else None
+        # Diukur dari selisih KOSINUS asli (bukan RRF berbasis peringkat, yang membesarkan
+        # selisih sekecil apa pun menjadi "dominan").
+        dominant = second is None or (ranked[0]["name_similarity"] - second["name_similarity"]) >= self.dominance_gap
+        clear_intent = not intent["uncertain"]
+
+        if clear_intent and intent["intent"] == "multi_entity":
+            multi = confirmed[: self.max_entities]
+            if len(multi) >= 2:
+                return "multi_entity", multi, "multi_entity_intent_confirmed"
+        if clear_intent and intent["intent"] == "global" and not (top_confirmed and dominant):
+            return "global", [], "global_intent_no_dominant_service"
+        if top_confirmed and ranked[0]["similarity"] >= self.entity_min_similarity:
+            return "specific", [confirmed[0]], "service_confirmed_by_channels"
+        return "broad", [], "no_confirmed_service"
+
+    def analyze(self, question: str, query_embedding, chunk_probe=None) -> dict:
+        """chunk_probe = top chunk global (tanpa filter) dari retriever; dipakai sebagai kanal ke-3."""
+        if query_embedding is None:
+            raise ValueError("query_embedding tidak boleh None.")
+
+        intent = self._classify_intent(query_embedding)
+        ranked = self.rank_headings(query_embedding, chunk_probe)
+        scope, entities, reason = self._decide_scope(intent, ranked)
+
+        entity_ids = [row["heading_id"] for row in entities]
+        facets = self._match_facets(
+            query_embedding, entity_ids, self.max_facets) if scope in {"specific", "multi_entity"} else []
+        scope_warning = None
+        if scope == "broad":
+            scope_warning = "no_confirmed_service_broad_retrieval"
+        elif intent["intent"] == "multi_entity" and scope != "multi_entity":
+            scope_warning = "multi_entity_intent_but_fewer_than_two_services_confirmed"
+        elif intent["intent"] == "global" and scope == "specific":
+            scope_warning = "global_intent_overridden_by_named_service"
+
+        return {
+            "query_scope": scope,
+            "resolution_reason": reason,
+            "predicted_intent": intent["predicted_intent"],
+            "intent_similarity": intent["similarity"],
+            "intent_margin": intent["margin"],
+            "intent_scores": intent["scores"],
+            "uncertain_intent": intent["uncertain"],
+            "uncertainty_reasons": intent["uncertainty_reasons"],
+            "entities": entities,
+            "entity_ids": entity_ids,
+            "heading_ranking": ranked[:5],
+            "facets": facets,
+            "facet_names": list(dict.fromkeys(row["facet"] for row in facets)),
+            "subheading_ids": list(dict.fromkeys(row["subheading_id"] for row in facets)),
+            "heading_catalog": self.get_heading_catalog() if scope == "global" else [],
+            "scope_warning": scope_warning,
+            "intent_cache": dict(self.cache_diagnostics),
+            "thresholds": {
+                "intent_min_similarity": self.intent_min_similarity,
+                "intent_min_margin": self.intent_min_margin,
+                "entity_min_similarity": self.entity_min_similarity,
+                "facet_min_similarity": self.facet_min_similarity,
+                "rrf_k": self.rrf_k,
+                "agree_rank": self.agree_rank,
+                "agree_channels": self.agree_channels,
+                "dominance_gap": self.dominance_gap,
+            },
+        }

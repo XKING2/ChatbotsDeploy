@@ -47,6 +47,10 @@ class SemanticRetriever:
             "subheading_id": str(metadata.get("subheading_id") or ""),
             "subheading": metadata.get("subheading"),
             "chunk_index": metadata.get("chunk_index"),
+            "category": metadata.get("category"),
+            "source": metadata.get("document") or metadata.get("source_file") or metadata.get("source"),
+            "page_start": metadata.get("page_start", metadata.get("page")),
+            "page_end": metadata.get("page_end"),
             "score": 1.0 - distance_value if distance_value is not None else None,
             "distance": distance_value,
             "retrieval_rank": rank,
@@ -121,8 +125,8 @@ class SemanticRetriever:
         names = list(unique.values())
         content = (
             "Indeks heading utama yang tercatat dalam knowledge base SOP. "
-            "Daftar ini berasal dari record bertipe heading pada koleksi "
-            "knowledge_headings; heading adalah bagian utama dokumen dan "
+            "Daftar ini berasal dari tabel headings pada SQLite Knowledge Base; "
+            "heading adalah bagian utama dokumen dan "
             "tidak selalu berarti satu layanan publik yang terpisah.\n"
             + "\n".join(f"- {name}" for name in names)
         )

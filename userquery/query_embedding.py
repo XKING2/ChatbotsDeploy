@@ -1,5 +1,5 @@
 from userquery.query_normalizer import normalize_query
-from LLM.embedding_service import create_embedding
+from database.embedding import create_embedding
 
 
 # ============================================================

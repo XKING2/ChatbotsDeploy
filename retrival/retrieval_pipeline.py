@@ -37,12 +37,32 @@ class RetrievalPipeline:
         facet_min_similarity: float = 0.25,
         intent_cache_path=None,
         retriever_options=None,
+        storage_backend: str = "sqlite",
     ):
-        if heading_collection is None or chunk_collection is None:
-            from database.chroma_db import heading_collection as db_headings
-            from database.chroma_db import chunk_collection as db_chunks
-            heading_collection = heading_collection or db_headings
-            chunk_collection = chunk_collection or db_chunks
+        if heading_collection is None and chunk_collection is None:
+            storage_backend = str(storage_backend or "sqlite").strip().lower()
+            if storage_backend == "sqlite":
+                from .sqlite_collections import (
+                    SQLiteChunkCollection,
+                    SQLiteHeadingCollection,
+                )
+                heading_collection = SQLiteHeadingCollection()
+                chunk_collection = SQLiteChunkCollection()
+            elif storage_backend == "chroma":
+                # Legacy diagnostic/fallback only; production defaults to SQLite.
+                from database.chroma_db import heading_collection as db_headings
+                from database.chroma_db import chunk_collection as db_chunks
+                heading_collection = db_headings
+                chunk_collection = db_chunks
+            else:
+                raise ValueError("storage_backend harus 'sqlite' atau 'chroma'.")
+        elif heading_collection is None or chunk_collection is None:
+            raise ValueError(
+                "heading_collection dan chunk_collection harus diberikan berpasangan."
+            )
+        else:
+            # Collection injection tetap dipertahankan untuk unit test/eksperimen.
+            storage_backend = "custom"
         if embedding_fn is None:
             from userquery.query_embedding import create_query_embedding
             embedding_fn = create_query_embedding
@@ -54,6 +74,7 @@ class RetrievalPipeline:
         self.normalizer_fn = normalizer_fn
         self.heading_collection = heading_collection
         self.chunk_collection = chunk_collection
+        self.storage_backend = storage_backend
         self.understanding = SemanticQueryUnderstanding(
             heading_collection=heading_collection,
             embedding_fn=embedding_fn,
@@ -158,6 +179,11 @@ class RetrievalPipeline:
         started, timings, errors = clock(), {}, []
         if not self.normalizer_fn(question):
             return self._empty("empty_query")
+
+        # Perubahan dari panel Admin harus terlihat tanpa restart Flask.
+        refresh_heading = getattr(self.heading_collection, "refresh_if_changed", None)
+        if callable(refresh_heading) and refresh_heading():
+            self.understanding.refresh_records()
 
         mark = clock()
         query_embedding = self.embedding_fn(question)

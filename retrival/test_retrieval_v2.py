@@ -267,7 +267,6 @@ def main() -> int:
         os.environ["RETRIEVAL_RERANK"] = "none"
 
     try:
-        from database.chroma_db import heading_collection, chunk_collection
         import retrival.retrieval_pipeline as pipeline_module
         from retrival.retrieval_pipeline import RetrievalPipeline
     except Exception as exc:
@@ -281,20 +280,17 @@ def main() -> int:
     print(f"Question          : {question}")
     print(f"Requested top-k   : {args.top_k}")
     print(f"Reranker mode     : {pipeline_module.RERANK_MODE}")
-    print(f"Heading records   : {safe_count(heading_collection, 'heading')}")
-    print(f"Chunk records     : {safe_count(chunk_collection, 'chunk')}")
 
     try:
-        pipeline = RetrievalPipeline(
-            heading_collection=heading_collection,
-            chunk_collection=chunk_collection,
-            top_k=args.top_k,
-        )
+        pipeline = RetrievalPipeline(top_k=args.top_k, storage_backend="sqlite")
     except Exception as exc:
         print(f"[PIPELINE INIT ERROR] {type(exc).__name__}: {exc}")
         if args.traceback:
             traceback.print_exc()
         return 3
+
+    print(f"Heading records   : {safe_count(pipeline.heading_collection, 'heading')}")
+    print(f"Chunk records     : {safe_count(pipeline.chunk_collection, 'chunk')}")
 
     # Instrument embedding calls without changing the retrieval algorithm.
     original_embedding_fn = pipeline.embedding_fn

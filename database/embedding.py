@@ -46,7 +46,7 @@ STATE_FILE = Path(_conf("EMBEDDING_STATE_FILE", _BASE_DIR / "embedding_state.jso
 CACHE_FILE = Path(_conf("EMBEDDING_CACHE_FILE", _BASE_DIR / "embedding_cache.sqlite3"))
 
 EMBEDDING_ROUTES = [
-    {"name": "Primary", "api_key": _conf("GEMINI_API_KEY_1", None), "model": EMBEDDING_MODEL_1},
+    {"name": "Primary", "api_key": _conf("GEMINI_API_KEY_1", None) or _conf("GEMINI_API_KEY", None), "model": EMBEDDING_MODEL_1},
     {"name": "Backup1", "api_key": _conf("GEMINI_API_KEY_2", None), "model": EMBEDDING_MODEL_1},
     {"name": "Backup2", "api_key": _conf("GEMINI_API_KEY_3", None), "model": EMBEDDING_MODEL_1},
     {"name": "Backup3", "api_key": _conf("GEMINI_API_KEY_4", None), "model": EMBEDDING_MODEL_1},
