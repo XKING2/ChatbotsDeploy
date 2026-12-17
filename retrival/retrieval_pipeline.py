@@ -224,14 +224,10 @@ class RetrievalPipeline:
                 "Generate query embedding",
                 "Mengubah pertanyaan yang sudah dinormalisasi menjadi vektor angka agar maknanya dapat dibandingkan dengan vektor pada Knowledge Base.",
                 component="RetrievalPipeline.retrieve() -> embedding_fn",
+                group=True,
             ):
                 query_embedding = self.embedding_fn(question)
-                if query_embedding is not None:
-                    try:
-                        terminal_detail("Ukuran representasi", f"{len(query_embedding)} angka")
-                    except (TypeError, ValueError):
-                        pass
-                else:
+                if query_embedding is None:
                     terminal_note("Embedding tidak berhasil dibuat.", level="warning")
         except Exception as exc:
             timings["embedding"] = clock() - mark
@@ -256,7 +252,7 @@ class RetrievalPipeline:
             with terminal_stage(
                 "Probe awal ke seluruh chunk",
                 f"Mencari hingga {getattr(self.retriever, 'probe_k', 'beberapa')} chunk tanpa filter Heading. Kandidat awal juga menjadi salah satu bukti untuk menentukan layanan yang paling sesuai.",
-                component="SemanticRetriever.probe() -> chunk_collection.query()",
+                component="SemanticRetriever.probe() -> SemanticRetriever._query() -> SQLiteChunkCollection.query()",
             ):
                 probe = self.retriever.probe(query_embedding)
                 terminal_detail("Database pencarian", self.storage_backend.upper())
@@ -285,21 +281,11 @@ class RetrievalPipeline:
                 "Semantic query understanding",
                 "Menjalankan analisis semantic secara bertahap: klasifikasi intent, pencocokan Heading/Alias, penentuan scope, dan pencocokan Subheading.",
                 component="SemanticQueryUnderstanding.analyze()",
+                group=True,
             ):
                 plan = self.understanding.analyze(
                     question, query_embedding, chunk_probe=probe
                 )
-                terminal_detail("Intent akhir", plan.get("predicted_intent"))
-                terminal_detail("Scope akhir", plan.get("query_scope"))
-                terminal_detail(
-                    "Heading terpilih",
-                    ", ".join(row.get("heading", "-") for row in (plan.get("entities") or [])) or "-",
-                )
-                terminal_detail(
-                    "Subheading terpilih",
-                    ", ".join(plan.get("facet_names") or []) or "-",
-                )
-                terminal_detail("Alasan scope", plan.get("resolution_reason_label") or plan.get("resolution_reason"))
                 if plan.get("scope_warning"):
                     terminal_note(
                         "Heading belum cukup meyakinkan; sistem menggunakan cakupan pencarian yang lebih luas.",
@@ -318,8 +304,9 @@ class RetrievalPipeline:
         mark = clock()
         try:
             with terminal_stage(
-                "Mencari potongan informasi yang sesuai",
-                "Sistem mengambil teks dari SQLite berdasarkan cakupan pencarian. Untuk layanan spesifik, pencarian difokuskan ke Heading terpilih; untuk global, pencarian menjangkau banyak Heading.",
+                "Mencari chunk sesuai scope",
+                "Mengambil potongan informasi dari SQLite sesuai cakupan yang sudah diputuskan. Scope spesifik memusatkan pencarian pada Heading terpilih; scope global menjangkau beberapa Heading.",
+                component="SemanticRetriever.search() -> _specific() / _multi_entity() / _query()",
             ):
                 candidates = self.retriever.search(
                     query_embedding, plan, probe=probe
