@@ -593,6 +593,7 @@ class SemanticQueryUnderstanding:
             facet_records = self._records.get("facet") or []
             heading_ids = {row.get("heading_id") for row in entity_records}
             alias_count = sum(1 for row in entity_records if row.get("record_type") == "alias")
+            terminal_detail("Sumber indeks semantic", "Vektor telah dimuat ke memori dari tabel Heading SQLite saat pipeline diinisialisasi")
             terminal_detail("Heading unik dalam indeks", len(heading_ids))
             terminal_detail("Embedding nama Heading/Alias", len(entity_records))
             terminal_detail("Embedding Subheading", len(facet_records))
