@@ -5,6 +5,9 @@ import math
 import os
 import re
 import threading
+import time
+
+from util.terminal_report import terminal_detail, terminal_note, terminal_stage
 
 MODEL_NAME = os.getenv("RERANK_MODEL", "BAAI/bge-reranker-v2-m3")
 PASSAGE_CHARS = int(os.getenv("RERANK_PASSAGE_CHARS", "1200"))
@@ -17,15 +20,37 @@ _load_count = 0
 
 
 def _load():
-    """Load once per process. Subsequent calls reuse the same model object."""
+    """Load once per process and report the initial model download/load separately."""
     global _model, _load_count
     if _model is not None:
+        terminal_detail("Status model reranking", "Sudah dimuat; menggunakan model dari memori")
         return _model
+
     with _lock:
         if _model is None:
-            from sentence_transformers import CrossEncoder
-            _model = CrossEncoder(MODEL_NAME, max_length=MAX_LENGTH)
-            _load_count += 1
+            with terminal_stage(
+                "Memuat model cross-encoder",
+                "Memuat model reranking lokal. Pada penggunaan pertama, library dapat mengunduh file model; pemanggilan berikutnya memakai model yang sudah tersimpan di cache proses.",
+                component="sentence_transformers.CrossEncoder()",
+            ):
+                from sentence_transformers import CrossEncoder
+                terminal_detail("Nama model", MODEL_NAME)
+                terminal_detail("Panjang maksimum input", MAX_LENGTH)
+                has_hf_token = bool(
+                    (os.getenv("HF_TOKEN") or "").strip()
+                    or (os.getenv("HUGGINGFACE_HUB_TOKEN") or "").strip()
+                )
+                if not has_hf_token:
+                    terminal_note(
+                        "HF_TOKEN belum dikonfigurasi. Model tetap dapat diunduh secara publik tanpa login; "
+                        "kecepatan dan batas permintaan mengikuti akses anonim.",
+                        level="info",
+                    )
+                started = time.perf_counter()
+                _model = CrossEncoder(MODEL_NAME, max_length=MAX_LENGTH)
+                _load_count += 1
+                terminal_detail("Status model", "Berhasil dimuat")
+                terminal_detail("Durasi pemuatan", f"{time.perf_counter() - started:.2f} detik")
     return _model
 
 
@@ -62,11 +87,22 @@ def local_rerank(question, items, top_n=8):
 
     model = _load()
     pairs = [(question, _passage(item)) for item in head]
-    scores = model.predict(
-        pairs,
-        batch_size=BATCH_SIZE,
-        show_progress_bar=False,
-    )
+    with terminal_stage(
+        "Menghitung skor relevansi pertanyaan dan chunk",
+        "Cross-encoder menilai setiap pasangan pertanyaan dan potongan informasi. Skor ini digunakan untuk menyusun ulang kandidat sebelum bukti dipilih.",
+        component="CrossEncoder.predict()",
+    ):
+        terminal_detail("Pasangan pertanyaan-chunk", len(pairs))
+        terminal_detail("Ukuran batch", BATCH_SIZE)
+        terminal_detail("Batas panjang input", MAX_LENGTH)
+        started = time.perf_counter()
+        scores = model.predict(
+            pairs,
+            batch_size=BATCH_SIZE,
+            show_progress_bar=False,
+        )
+        terminal_detail("Jumlah skor yang dihasilkan", len(scores))
+        terminal_detail("Durasi penilaian", f"{time.perf_counter() - started:.2f} detik")
     numeric_scores = [float(score.item() if hasattr(score, "item") else score) for score in scores]
     if len(numeric_scores) != len(head):
         raise RuntimeError(
