@@ -15,6 +15,7 @@ import numpy as np
 
 from config import EMBEDDING_MODEL_1, KNOWLEDGE_DB_PATH
 from database.knowladgebase.knowledge_base_db import connect
+from util.terminal_report import terminal_note
 
 LEGACY_MODEL_LABEL = "LEGACY_CHROMA_UNVERIFIED"
 
@@ -135,11 +136,13 @@ class _SQLiteCollectionBase:
         models = set(self._snapshot.get("embedding_models", [])) if isinstance(self._snapshot, dict) else set()
         if LEGACY_MODEL_LABEL in models:
             configured = self.embedding_model or "(tidak ditentukan)"
-            print(
-                "[SQLITE RETRIEVAL] Vector LEGACY_CHROMA_UNVERIFIED diperlakukan "
-                f"sebagai vector dari model retrieval aktif ({configured}). "
-                "Pastikan EMBEDDING_MODEL_1 masih sama dengan model yang dipakai "
-                "saat ChromaDB dibuat."
+            terminal_note(
+                "Vector LEGACY_CHROMA_UNVERIFIED masih digunakan oleh retrieval SQLite. "
+                f"Vector tersebut belum memiliki identitas model yang dapat diverifikasi; "
+                f"sistem menganggapnya menggunakan {configured}. Pastikan model ini sama "
+                "dengan model yang digunakan saat vector lama dibuat.",
+                level="warning",
+                fallback_prefix="[SQLITE RETRIEVAL]",
             )
             self._legacy_warning_printed = True
 
