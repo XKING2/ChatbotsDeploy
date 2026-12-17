@@ -15,6 +15,8 @@ from typing import Callable, Dict, Iterable, Optional
 
 import numpy as np
 
+from util.terminal_report import terminal_debug, terminal_detail, terminal_stage
+
 
 DEFAULT_INTENT_REFERENCES = {
     "specific": (
@@ -520,17 +522,105 @@ class SemanticQueryUnderstanding:
         return "broad", [], "no_confirmed_service"
 
     def analyze(self, question: str, query_embedding, chunk_probe=None) -> dict:
-        """chunk_probe = top chunk global (tanpa filter) dari retriever; dipakai sebagai kanal ke-3."""
+        """Classify intent, match services/facets, then resolve the retrieval scope."""
         if query_embedding is None:
             raise ValueError("query_embedding tidak boleh None.")
 
-        intent = self._classify_intent(query_embedding)
-        ranked = self.rank_headings(query_embedding, chunk_probe)
-        scope, entities, reason = self._decide_scope(intent, ranked)
+        # 1. Intent: compare the question vector with reusable semantic references.
+        with terminal_stage(
+            "Klasifikasi intent pertanyaan",
+            "Membandingkan vektor pertanyaan dengan contoh semantic untuk mengetahui apakah pengguna meminta satu layanan, beberapa aspek, perbandingan layanan, atau informasi umum.",
+            component="SemanticQueryUnderstanding._classify_intent()",
+        ):
+            intent = self._classify_intent(query_embedding)
+            cache = self.cache_diagnostics or {}
+            terminal_detail("Jumlah referensi intent", len(self.intent_references))
+            terminal_detail("Status cache intent", cache.get("status", "tidak diketahui"))
+            terminal_detail("Vektor intent tersedia", len(self._intent_vectors or {}))
+            if cache.get("dimension"):
+                terminal_detail("Dimensi vektor referensi", cache.get("dimension"))
+            terminal_detail("Intent terdekat", intent.get("predicted_intent"))
+            terminal_detail(
+                "Kekuatan kecocokan intent",
+                f"{intent['similarity']:.4f}" if intent.get("similarity") is not None else "-",
+            )
+            terminal_detail(
+                "Kepastian intent",
+                "Cukup meyakinkan" if not intent.get("uncertain") else "Belum meyakinkan; scope akan diperiksa dengan bukti Heading",
+            )
+            terminal_debug("Skor semua intent", intent.get("scores"))
+            terminal_debug("Alasan intent belum pasti", intent.get("uncertainty_reasons"))
 
-        entity_ids = [row["heading_id"] for row in entities]
-        facets = self._match_facets(
-            query_embedding, entity_ids, self.max_facets) if scope in {"specific", "multi_entity"} else []
+        # 2. Entity/Heading: combine three semantic evidence channels using RRF.
+        with terminal_stage(
+            "Pencocokan Heading dan Alias",
+            "Membandingkan pertanyaan dengan embedding nama Heading/Alias, embedding Subheading, dan Heading dari chunk probe awal. Ketiga kanal digabungkan dengan Reciprocal Rank Fusion (RRF).",
+            component="SemanticQueryUnderstanding.rank_headings()",
+        ):
+            ranked = self.rank_headings(query_embedding, chunk_probe)
+            entity_records = self._records.get("entity") or []
+            facet_records = self._records.get("facet") or []
+            heading_ids = {row.get("heading_id") for row in entity_records}
+            alias_count = sum(1 for row in entity_records if row.get("record_type") == "alias")
+            terminal_detail("Heading unik dalam indeks", len(heading_ids))
+            terminal_detail("Embedding nama Heading/Alias", len(entity_records))
+            terminal_detail("Embedding Subheading", len(facet_records))
+            terminal_detail("Kanal pencocokan", "Heading/Alias + Subheading + chunk probe")
+            terminal_detail("Heading yang mendapat kandidat", len(ranked))
+            if ranked:
+                for index, row in enumerate(ranked[:3], start=1):
+                    terminal_detail(
+                        f"Kandidat Heading #{index}",
+                        f"{row.get('heading')} | kanal cocok: {row.get('matched_by')} | "
+                        f"kanal yang setuju: {row.get('agreeing_channels')}",
+                    )
+            else:
+                terminal_detail("Hasil pencocokan Heading", "Belum ada kandidat yang valid")
+            terminal_debug("Jumlah record alias", alias_count)
+            terminal_debug("Peringkat Heading lengkap", ranked[:10])
+
+        # 3. Facet/Subheading: only search facets under confirmed service candidates.
+        scope_hint, entities_hint, _ = self._decide_scope(intent, ranked)
+        with terminal_stage(
+            "Pencocokan Subheading atau aspek layanan",
+            "Setelah kandidat Heading diperoleh, sistem mencari Subheading yang paling dekat secara semantic hanya di dalam Heading yang sudah terkonfirmasi.",
+            component="SemanticQueryUnderstanding._match_facets()",
+        ):
+            entity_ids_hint = [row["heading_id"] for row in entities_hint]
+            facets = (
+                self._match_facets(query_embedding, entity_ids_hint, self.max_facets)
+                if scope_hint in {"specific", "multi_entity"} else []
+            )
+            if facets:
+                terminal_detail(
+                    "Subheading/aspek terpilih",
+                    ", ".join(dict.fromkeys(str(row.get("facet")) for row in facets)),
+                )
+                terminal_detail("Jumlah aspek cocok", len(facets))
+            elif scope_hint in {"specific", "multi_entity"}:
+                terminal_detail("Hasil Subheading", "Tidak ada aspek yang melewati batas kecocokan")
+            else:
+                terminal_detail("Hasil Subheading", "Tidak dibatasi ke layanan tertentu pada scope ini")
+
+        # 4. Resolve final search scope from semantic intent and channel agreement.
+        with terminal_stage(
+            "Menentukan scope pencarian",
+            "Menggabungkan intent dan bukti Heading. Sistem hanya memakai scope spesifik bila bukti beberapa kanal mendukung layanan tersebut; bila belum kuat, pencarian dibuat lebih luas.",
+            component="SemanticQueryUnderstanding._decide_scope()",
+        ):
+            scope, entities, reason = self._decide_scope(intent, ranked)
+            entity_ids = [row["heading_id"] for row in entities]
+            terminal_detail("Scope akhir", scope)
+            terminal_detail("Alasan keputusan", reason)
+            terminal_detail(
+                "Heading terkonfirmasi",
+                ", ".join(row.get("heading", "-") for row in entities) if entities else "Tidak ada Heading yang dipastikan",
+            )
+            terminal_detail(
+                "Aspek/Subheading",
+                ", ".join(dict.fromkeys(row.get("facet", "") for row in facets if row.get("facet"))) or "-",
+            )
+
         scope_warning = None
         if scope == "broad":
             scope_warning = "no_confirmed_service_broad_retrieval"
