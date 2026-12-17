@@ -7,6 +7,7 @@ import time
 from .reranker import LocalReranker
 from .semantic_query_understanding import SemanticQueryUnderstanding
 from .semantic_retriever import SemanticRetriever
+from util.terminal_report import terminal_detail, terminal_note, terminal_stage
 
 # Dibaca oleh collector evaluasi (sys.modules[...].RERANK_MODE dst.)
 RERANK_MODE = os.getenv("RETRIEVAL_RERANK", "local").strip().lower()   # local | none
