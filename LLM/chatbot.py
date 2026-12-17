@@ -7,6 +7,7 @@ from LLM.context_formatter import format_context
 from LLM.prompt_builder import build_prompt
 from LLM.generator import generate_answer, LLMUnavailableError
 from LLM.rate_limiter import RateLimiter
+from util.terminal_report import terminal_detail, terminal_note, terminal_stage, with_terminal_report
 
 
 OUT_OF_DOMAIN_MESSAGE = (
@@ -116,6 +117,7 @@ class ImmigrationChatbot:
         self.retrieval_pipeline = retrieval_pipeline or RetrievalPipeline()
         self.rate_limiter = RateLimiter(max_requests=5, period=60)
 
+    @with_terminal_report
     def ask(
         self,
         question,
@@ -162,31 +164,16 @@ class ImmigrationChatbot:
             or []
         )
 
-        print("=" * 60)
-        print("USER QUESTION")
-        print("=" * 60)
-        print("Pertanyaan       :", question)
-        print("Effective query  :", effective_question)
-        print("Query scope      :", query_scope)
-        print("Retrieval status :", retrieval_result.get("status"))
-        print("Found            :", retrieval_result.get("found"))
-        print("Heading          :", analysis.get("heading") or "-")
-        print("Selected headings:", selected_headings or "-")
-        print("Subheading       :", analysis.get("subheading") or "-")
-        print("Follow-up        :", analysis.get("is_followup", False))
-
         semantic_score = _semantic_scores(analysis)
-        print(
-            "Score semantic   : heading =",
-            _fmt_score(semantic_score["heading"]),
-            "| subheading =",
-            _fmt_score(semantic_score["subheading"]),
+        terminal_detail("Pertanyaan yang diproses", effective_question)
+        terminal_detail(
+            "Konteks percakapan",
+            "Pertanyaan lanjutan" if previous_question or previous_answer else "Pertanyaan baru",
         )
-        print("Coverage         :", coverage or "-")
-        print("Raw retrieval    :", retrieval_result.get("retrieval_found", False))
+        terminal_detail("Topik terpilih", analysis.get("heading") or selected_headings or "-")
+        terminal_detail("Aspek terpilih", analysis.get("subheading") or "-")
         for error in retrieval_result.get("search_errors") or []:
-            print("Search error     :", error)
-        print("=" * 60)
+            terminal_note(f"Terdapat kendala pada salah satu proses pencarian: {error}", level="warning")
 
         t_format = t_rate_wait = t_llm = 0.0
         found = bool(retrieval_result.get("found"))
@@ -205,37 +192,75 @@ class ImmigrationChatbot:
                 answer = NOT_FOUND_MESSAGE
             context = "Tidak ada informasi relevan yang lolos validasi retrieval."
         else:
-            t_mark = time.perf_counter()
-            context = format_context(_limit_llm_chunks(retrieval_result, LLM_MAX_CONTEXT_CHUNKS))
-            t_format = time.perf_counter() - t_mark
+            limited_retrieval = _limit_llm_chunks(
+                retrieval_result, LLM_MAX_CONTEXT_CHUNKS
+            )
+            source_chunks = [
+                item for item in (retrieval_result.get("relevant_chunks") or [])
+                if item.get("type") == "chunk"
+            ]
+            llm_chunks = [
+                item for item in (limited_retrieval.get("relevant_chunks") or [])
+                if item.get("type") == "chunk"
+            ]
+
+            with terminal_stage(
+                "Menyiapkan informasi untuk AI",
+                "Potongan terpilih diubah menjadi konteks terstruktur. Sistem mempertahankan asal layanan dan sublayanan agar informasi tidak tercampur.",
+            ):
+                t_mark = time.perf_counter()
+                context = format_context(limited_retrieval)
+                t_format = time.perf_counter() - t_mark
+                terminal_detail("Potongan dari hasil pencarian", len(source_chunks))
+                terminal_detail("Potongan yang dikirim ke AI", len(llm_chunks))
+                terminal_detail("Ukuran konteks", f"{len(context):,} karakter")
 
             if not _context_has_content(context):
                 found = False
                 status = "context_empty"
                 answer = NOT_FOUND_MESSAGE
-            else:
-                prompt = build_prompt(
-                    question=effective_question,
-                    context=context,
-                    previous_question=previous_question,
-                    previous_answer=previous_answer,
+                terminal_note(
+                    "Konteks tidak berisi bukti yang dapat digunakan. AI tidak dipanggil.",
+                    level="warning",
                 )
+            else:
+                with terminal_stage(
+                    "Menyusun instruksi untuk AI",
+                    "Menyatukan pertanyaan, bukti dari Knowledge Base, aturan bahasa, dan batasan agar AI menjawab berdasarkan dokumen.",
+                ):
+                    prompt = build_prompt(
+                        question=effective_question,
+                        context=context,
+                        previous_question=previous_question,
+                        previous_answer=previous_answer,
+                    )
+                    terminal_detail("Ukuran instruksi", f"{len(prompt):,} karakter")
 
-                t_mark = time.perf_counter()
-                self.rate_limiter.wait()
-                t_rate_wait = time.perf_counter() - t_mark
+                with terminal_stage(
+                    "Memeriksa antrean permintaan",
+                    "Menerapkan batas jumlah permintaan API agar penggunaan layanan AI tetap sesuai batas yang diizinkan.",
+                ):
+                    t_mark = time.perf_counter()
+                    self.rate_limiter.wait()
+                    t_rate_wait = time.perf_counter() - t_mark
 
-                t_mark = time.perf_counter()
-                try:
-                    answer = generate_answer(prompt)
-                    status = "found"
-                except LLMUnavailableError as exc:
-                    # Jangan jatuh ke HTTP 500: beri pesan gangguan yang rapi.
-                    print("LLM tidak tersedia:", exc)
-                    answer = SEARCH_ERROR_MESSAGE
-                    found = False
-                    status = "llm_unavailable"
-                t_llm = time.perf_counter() - t_mark
+                with terminal_stage(
+                    "Membuat jawaban dengan AI",
+                    "Gemini membaca pertanyaan dan konteks terpilih, lalu menyusun jawaban sesuai bukti yang tersedia.",
+                ):
+                    t_mark = time.perf_counter()
+                    try:
+                        answer = generate_answer(prompt)
+                        status = "found"
+                    except LLMUnavailableError as exc:
+                        terminal_note(
+                            f"Layanan AI tidak tersedia: {exc}",
+                            level="error",
+                        )
+                        answer = SEARCH_ERROR_MESSAGE
+                        found = False
+                        status = "llm_unavailable"
+                    t_llm = time.perf_counter() - t_mark
 
         timings = dict(retrieval_result.get("timings") or {})
         timings.update(
@@ -247,9 +272,7 @@ class ImmigrationChatbot:
             }
         )
 
-        print("TIMINGS (detik)  :", {k: round(v, 2) for k, v in timings.items()})
-        print("Prompt           :", len(prompt or ""), "karakter")
-        print("Chunk ke LLM     :", min(LLM_MAX_CONTEXT_CHUNKS or 10**6, len([x for x in retrieval_result.get("relevant_chunks") or [] if x.get("type") != "heading_catalog"])), "dari", len([x for x in retrieval_result.get("relevant_chunks") or [] if x.get("type") != "heading_catalog"]))
+        llm_context_chunk_count = len(llm_chunks) if found and prompt else 0
 
         if found and SHOW_SEMANTIC_SCORE_IN_ANSWER:
             answer = (
@@ -261,6 +284,7 @@ class ImmigrationChatbot:
         response = {
             "semantic_score": semantic_score,
             "timings": timings,
+            "llm_context_chunk_count": llm_context_chunk_count,
             "question": question,
             "effective_question": effective_question,
             "analysis": analysis,
