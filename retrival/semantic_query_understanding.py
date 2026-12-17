@@ -657,7 +657,8 @@ class SemanticQueryUnderstanding:
 
         return {
             "query_scope": scope,
-            "resolution_reason": reason,\n            "resolution_reason_label": _REASON_LABELS.get(reason, reason),
+            "resolution_reason": reason,
+            "resolution_reason_label": _REASON_LABELS.get(reason, reason),
             "predicted_intent": intent["predicted_intent"],
             "intent_similarity": intent["similarity"],
             "intent_margin": intent["margin"],
