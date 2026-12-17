@@ -344,7 +344,9 @@ class RetrievalPipeline:
             "Cross-encoder lokal membaca pasangan pertanyaan dan isi setiap kandidat, lalu menata ulang urutan supaya chunk yang paling menjawab pertanyaan berada di atas.",
             component="LocalReranker.rank() -> local_reranker.local_rerank()",
         ):
+            terminal_detail("Kandidat sebelum reranking", len(chunks))
             if RERANK_MODE == "local":
+                terminal_detail("Mode reranking", "Cross-encoder lokal aktif")
                 ranked_chunks, rerank = self.reranker.rank(question, chunks)
                 try:
                     from .local_reranker import MODEL_NAME
