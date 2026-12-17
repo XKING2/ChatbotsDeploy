@@ -7,7 +7,7 @@ import time
 from .reranker import LocalReranker
 from .semantic_query_understanding import SemanticQueryUnderstanding
 from .semantic_retriever import SemanticRetriever
-from util.terminal_report import terminal_detail, terminal_note, terminal_stage
+from util.terminal_report import terminal_debug, terminal_detail, terminal_note, terminal_stage
 
 # Dibaca oleh collector evaluasi (sys.modules[...].RERANK_MODE dst.)
 RERANK_MODE = os.getenv("RETRIEVAL_RERANK", "local").strip().lower()   # local | none
@@ -284,6 +284,10 @@ class RetrievalPipeline:
                     intent_labels.get(plan.get("predicted_intent"), plan.get("predicted_intent") or "-"),
                 )
                 terminal_detail("Cakupan pencarian", scope_labels.get(scope, scope))
+                terminal_debug("Alasan pemilihan cakupan", plan.get("resolution_reason"))
+                terminal_debug("Skor kemiripan maksud", plan.get("intent_similarity"))
+                terminal_debug("Selisih skor maksud", plan.get("intent_margin"))
+                terminal_debug("Peringkat heading", plan.get("heading_ranking"))
                 entities = plan.get("entities") or []
                 if entities:
                     terminal_detail(
@@ -327,6 +331,7 @@ class RetrievalPipeline:
                     item for item in candidates if item.get("type") != "heading_catalog"
                 ]
                 terminal_detail("Kandidat potongan informasi", len(chunks))
+                terminal_debug("ID kandidat", [item.get("id") for item in chunks[:20]])
                 terminal_detail("Indeks daftar Heading", "Disertakan" if catalog_items else "Tidak diperlukan")
         except Exception as exc:
             timings["semantic_retrieval"] = clock() - mark
@@ -352,6 +357,8 @@ class RetrievalPipeline:
                     reranker_name = "Cross-Encoder lokal"
                 terminal_detail("Metode", reranker_name)
                 terminal_detail("Kandidat yang dinilai", rerank.get("candidate_count", len(chunks)))
+                terminal_debug("Status cross-encoder", rerank.get("status"))
+                terminal_debug("Perubahan posisi kandidat", rerank.get("position_changes"))
                 if rerank.get("applied"):
                     terminal_detail("Urutan berubah", rerank.get("changed_position_count", 0))
                 elif rerank.get("status") == "skipped_insufficient_candidates":
@@ -387,6 +394,12 @@ class RetrievalPipeline:
                 item for item in ranked if item.get("type") == "chunk"
             ]
             terminal_detail("Potongan informasi terpilih", len(selected_chunks))
+            terminal_debug("Diagnostik kandidat", {
+                "probe_count": len(probe),
+                "candidate_count": len(chunks),
+                "rescued_count": sum(1 for item in chunks if item.get("selection_role") == "global_rescue"),
+                "final_chunk_count": len(selected_chunks),
+            })
             for index, item in enumerate(selected_chunks[:3], start=1):
                 location = " > ".join(
                     str(item.get(key)).strip()
