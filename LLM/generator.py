@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
-from util.terminal_report import terminal_detail, terminal_note
+from util.terminal_report import terminal_debug, terminal_note
 
 # Railway sudah menyuntikkan Variables ke os.environ. Jangan biarkan .env lokal
 # yang ikut ter-deploy menimpa nilai Variables dari Railway.
@@ -117,15 +117,16 @@ for _name in KEY_NAMES:
         KEYS.append((_name, _value))
         _seen.add(_value)
 if not KEYS:
-    print("[Gemini] PERINGATAN: GEMINI_API_KEY tidak ditemukan pada environment. "
-          "Tambahkan GEMINI_API_KEY di Railway → service Flask → Variables.")
+    terminal_note(
+        "Kunci akses layanan AI belum dikonfigurasi. Periksa GEMINI_API_KEY pada environment.",
+        level="warning",
+    )
 
 _http = types.HttpOptions(
     api_version=API_VERSION,
     timeout=int(TIMEOUT_SECONDS * 1000),
 )
 CLIENTS = {name: genai.Client(api_key=key, http_options=_http) for name, key in KEYS}
-print(f"[Gemini] API version={API_VERSION}")
 
 try:
     MAX_KEY_ATTEMPTS = max(1, min(len(KEYS), _env_int("LLM_MAX_KEY_ATTEMPTS", len(KEYS))))
@@ -172,7 +173,7 @@ def _make_config(model, thinking=True):
             elif THINKING_BUDGET >= 0:
                 options["thinking_config"] = types.ThinkingConfig(thinking_budget=THINKING_BUDGET)
         except Exception as exc:
-            print(f"[Gemini] Thinking config tidak didukung SDK: {exc}")
+            terminal_debug("Thinking config tidak didukung SDK", f"{type(exc).__name__}: {exc}")
     return types.GenerateContentConfig(**options)
 
 
@@ -268,8 +269,8 @@ def _try_model(model, prompt):
         f"Menggunakan model {model}. Permintaan dikirim dengan batas waktu "
         f"{TIMEOUT_SECONDS:g} detik."
     )
-    terminal_detail("Mode pemrosesan AI", _thinking_label(model))
-    terminal_detail("Ukuran instruksi", f"{len(prompt):,} karakter")
+    terminal_debug("Mode pemrosesan AI", _thinking_label(model))
+    terminal_debug("Ukuran instruksi", f"{len(prompt):,} karakter")
 
     for attempt in range(1, max_attempts + 1):
         key_name = _pick_key(model, excluded)
@@ -294,10 +295,11 @@ def _try_model(model, prompt):
                 if usage:
                     terminal_note(f"Layanan AI selesai memproses permintaan dalam {elapsed:.2f} detik.")
                     if usage:
-                        terminal_detail(
+                        terminal_debug(
                             "Penggunaan token",
                             f"masuk {getattr(usage, 'prompt_token_count', None)}, "
-                            f"keluar {getattr(usage, 'candidates_token_count', None)}",
+                            f"keluar {getattr(usage, 'candidates_token_count', None)}, "
+                            f"thinking {getattr(usage, 'thoughts_token_count', None)}",
                         )
                 else:
                     terminal_note(f"Layanan AI selesai memproses permintaan dalam {elapsed:.2f} detik.")
