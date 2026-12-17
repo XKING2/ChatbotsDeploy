@@ -437,6 +437,8 @@ class RetrievalPipeline:
                     if page_end is not None and str(page_end) != page:
                         page += f"-{page_end}"
                     extra.append(f"halaman {page}")
+                if item.get("source"):
+                    extra.append(f"sumber {item.get('source')}")
                 if extra:
                     location = f"{location} ({', '.join(extra)})" if location else ", ".join(extra)
                 if location:
