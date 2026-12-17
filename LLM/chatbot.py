@@ -7,7 +7,7 @@ from LLM.context_formatter import format_context
 from LLM.prompt_builder import build_prompt
 from LLM.generator import generate_answer, LLMUnavailableError
 from LLM.rate_limiter import RateLimiter
-from util.terminal_report import terminal_detail, terminal_note, terminal_stage, with_terminal_report
+from util.terminal_report import terminal_detail, terminal_note, terminal_section, terminal_stage, with_terminal_report
 
 
 OUT_OF_DOMAIN_MESSAGE = (
@@ -165,6 +165,12 @@ class ImmigrationChatbot:
         )
 
         semantic_score = _semantic_scores(analysis)
+
+        terminal_section(
+            "LLM & Pembentukan Jawaban",
+            "Kelompok ini memeriksa bukti retrieval, membentuk context JSON, menyusun instruksi/prompt, mengatur antrean API, lalu meminta Gemini menghasilkan jawaban.",
+        )
+        terminal_detail("Status retrieval sebelum LLM", retrieval_result.get("status"))
         terminal_detail("Pertanyaan yang diproses", effective_question)
         terminal_detail(
             "Konteks percakapan",
@@ -182,6 +188,11 @@ class ImmigrationChatbot:
         prompt = None
 
         if not found:
+            terminal_note(
+                "Tahap pembuatan jawaban dengan LLM dilewati karena retrieval belum menghasilkan bukti yang dapat dipakai.",
+                level="warning",
+            )
+            terminal_detail("Status pemanggilan LLM", "Dilewati - tidak ada context valid")
             if retrieval_status in {"search_error", "embedding_failed"}:
                 answer = SEARCH_ERROR_MESSAGE
             elif retrieval_status == "out_of_domain":
@@ -205,15 +216,28 @@ class ImmigrationChatbot:
             ]
 
             with terminal_stage(
-                "Menyiapkan informasi untuk AI",
-                "Potongan terpilih diubah menjadi konteks terstruktur. Sistem mempertahankan asal layanan dan sublayanan agar informasi tidak tercampur.",
+                "Menyusun context JSON dari hasil retrieval",
+                "Potongan terpilih dibungkus menjadi struktur JSON berisi isi informasi, asal Heading/Subheading, sumber dokumen, halaman, dan metadata pencarian.",
+                component="LLM.context_formatter.format_context()",
             ):
                 t_mark = time.perf_counter()
                 context = format_context(limited_retrieval)
                 t_format = time.perf_counter() - t_mark
                 terminal_detail("Potongan dari hasil pencarian", len(source_chunks))
                 terminal_detail("Potongan yang dikirim ke AI", len(llm_chunks))
-                terminal_detail("Ukuran konteks", f"{len(context):,} karakter")
+                terminal_detail("Ukuran context JSON", f"{len(context):,} karakter")
+                try:
+                    context_payload = json.loads(context)
+                    contexts = context_payload.get("contexts") or []
+                    source_headings = list(dict.fromkeys(
+                        item.get("heading") for item in contexts
+                        if isinstance(item, dict) and item.get("heading")
+                    ))
+                    terminal_detail("Objek context yang terbentuk", len(contexts))
+                    terminal_detail("Heading sumber dalam context", ", ".join(source_headings) or "-")
+                    terminal_detail("Flag found pada context", context_payload.get("found"))
+                except (TypeError, ValueError, AttributeError):
+                    terminal_detail("Struktur context", "Bukan JSON object yang dapat dibaca")
 
             if not _context_has_content(context):
                 found = False
@@ -225,8 +249,9 @@ class ImmigrationChatbot:
                 )
             else:
                 with terminal_stage(
-                    "Menyusun instruksi untuk AI",
-                    "Menyatukan pertanyaan, bukti dari Knowledge Base, aturan bahasa, dan batasan agar AI menjawab berdasarkan dokumen.",
+                    "Menyusun prompt dan aturan jawaban",
+                    "Menggabungkan pertanyaan pengguna, riwayat percakapan yang relevan, context JSON, aturan bahasa, instruksi scope, dan batasan agar Gemini menjawab berdasarkan bukti.",
+                    component="LLM.prompt_builder.build_prompt()",
                 ):
                     prompt = build_prompt(
                         question=effective_question,
@@ -234,24 +259,31 @@ class ImmigrationChatbot:
                         previous_question=previous_question,
                         previous_answer=previous_answer,
                     )
-                    terminal_detail("Ukuran instruksi", f"{len(prompt):,} karakter")
+                    terminal_detail("Ukuran prompt akhir", f"{len(prompt):,} karakter")
+                    terminal_detail("Context yang disertakan", f"{len(context):,} karakter")
+                    terminal_detail("Pertanyaan disertakan", f"{len(effective_question):,} karakter")
+                    terminal_detail("Riwayat percakapan disertakan", "Ya" if previous_question or previous_answer else "Tidak")
 
                 with terminal_stage(
-                    "Memeriksa antrean permintaan",
-                    "Menerapkan batas jumlah permintaan API agar penggunaan layanan AI tetap sesuai batas yang diizinkan.",
+                    "Mengatur antrean dan batas permintaan API",
+                    "Memastikan permintaan tidak melampaui batas frekuensi pemanggilan layanan AI yang ditetapkan aplikasi.",
+                    component="RateLimiter.wait()",
                 ):
                     t_mark = time.perf_counter()
                     self.rate_limiter.wait()
                     t_rate_wait = time.perf_counter() - t_mark
 
                 with terminal_stage(
-                    "Membuat jawaban dengan AI",
-                    "Gemini membaca pertanyaan dan konteks terpilih, lalu menyusun jawaban sesuai bukti yang tersedia.",
+                    "Generasi jawaban oleh Gemini",
+                    "Prompt dikirim ke model Gemini. Model membaca pertanyaan dan bukti dalam context, kemudian menghasilkan jawaban dalam bahasa pengguna.",
+                    component="LLM.generator.generate_answer() -> Gemini API",
                 ):
                     t_mark = time.perf_counter()
                     try:
                         answer = generate_answer(prompt)
                         status = "found"
+                        terminal_detail("Status generasi", "Berhasil")
+                        terminal_detail("Panjang jawaban", f"{len(answer)} karakter")
                     except LLMUnavailableError as exc:
                         terminal_note(
                             f"Layanan AI tidak tersedia: {exc}",
