@@ -7,7 +7,10 @@ from LLM.context_formatter import format_context
 from LLM.prompt_builder import build_prompt
 from LLM.generator import generate_answer, LLMUnavailableError
 from LLM.rate_limiter import RateLimiter
-from util.terminal_report import terminal_detail, terminal_note, terminal_section, terminal_stage, with_terminal_report
+from util.terminal_report import (
+    terminal_detail, terminal_note, terminal_retrieval, terminal_section,
+    terminal_stage, with_terminal_report,
+)
 
 
 OUT_OF_DOMAIN_MESSAGE = (
@@ -172,26 +175,17 @@ class ImmigrationChatbot:
 
         semantic_score = _semantic_scores(analysis)
 
+        # Bagian 1: ringkasan proses retrieval (dibuat dari diagnostik hasil pipeline).
+        terminal_retrieval(retrieval_result)
+
         terminal_section(
             "LLM & Pembentukan Jawaban",
             "Kelompok ini memeriksa bukti retrieval, membentuk context JSON, menyusun instruksi/prompt, mengatur antrean API, lalu meminta Gemini menghasilkan jawaban.",
         )
-        terminal_detail("Status retrieval sebelum LLM", {
-            "found": "Bukti ditemukan; context dapat disiapkan untuk LLM",
-            "not_found": "Bukti yang cocok belum ditemukan",
-            "search_error": "Pencarian mengalami error",
-            "embedding_failed": "Query embedding gagal",
-            "understanding_error": "Pemahaman semantic mengalami error",
-        }.get(retrieval_result.get("status"), retrieval_result.get("status")))
-        terminal_detail("Pertanyaan yang diproses", effective_question)
         terminal_detail(
             "Konteks percakapan",
             "Pertanyaan lanjutan" if previous_question or previous_answer else "Pertanyaan baru",
         )
-        terminal_detail("Topik terpilih", analysis.get("heading") or selected_headings or "-")
-        terminal_detail("Aspek terpilih", analysis.get("subheading") or "-")
-        for error in retrieval_result.get("search_errors") or []:
-            terminal_note(f"Terdapat kendala pada salah satu proses pencarian: {error}", level="warning")
 
         t_format = t_rate_wait = t_llm = 0.0
         found = bool(retrieval_result.get("found"))
