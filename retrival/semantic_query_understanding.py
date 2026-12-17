@@ -18,6 +18,31 @@ import numpy as np
 from util.terminal_report import terminal_debug, terminal_detail, terminal_stage
 
 
+_INTENT_LABELS = {
+    "specific": "Meminta informasi tentang satu layanan/topik",
+    "global": "Meminta informasi umum lintas layanan",
+    "multi_entity": "Meminta perbandingan atau beberapa layanan",
+    "hybrid": "Meminta beberapa aspek dari satu layanan",
+    "uncertain": "Maksud pertanyaan belum dapat dipastikan",
+}
+
+_SCOPE_LABELS = {
+    "specific": "Fokus pada satu Heading/layanan",
+    "global": "Menelusuri seluruh layanan",
+    "multi_entity": "Menelusuri beberapa Heading/layanan",
+    "hybrid": "Menelusuri beberapa aspek informasi",
+    "broad": "Pencarian luas karena Heading spesifik belum terkonfirmasi",
+}
+
+_REASON_LABELS = {
+    "no_heading_candidates": "Tidak ada kandidat Heading yang ditemukan dari indeks semantic.",
+    "multi_entity_intent_confirmed": "Intent perbandingan jelas dan lebih dari satu Heading berhasil dikonfirmasi.",
+    "global_intent_no_dominant_service": "Pertanyaan bersifat umum; tidak ada satu layanan yang lebih dominan.",
+    "service_confirmed_by_channels": "Heading terkonfirmasi oleh minimal dua kanal pencocokan semantic.",
+    "no_confirmed_service": "Belum ada layanan yang cukup kuat untuk dipilih secara spesifik.",
+}
+
+
 DEFAULT_INTENT_REFERENCES = {
     "specific": (
         "A user asks for one particular piece of information about one named or "
@@ -535,11 +560,17 @@ class SemanticQueryUnderstanding:
             intent = self._classify_intent(query_embedding)
             cache = self.cache_diagnostics or {}
             terminal_detail("Jumlah referensi intent", len(self.intent_references))
-            terminal_detail("Status cache intent", cache.get("status", "tidak diketahui"))
+            terminal_detail("Status cache intent", {
+                "process_memory_hit": "Ditemukan di cache RAM proses",
+                "disk_cache_hit": "Ditemukan di cache lokal",
+                "created_and_saved": "Dibuat baru dan disimpan ke cache lokal",
+                "created_memory_only": "Dibuat baru dan disimpan di memori proses",
+                "not_loaded": "Belum dimuat",
+            }.get(cache.get("status"), cache.get("status", "tidak diketahui")))
             terminal_detail("Vektor intent tersedia", len(self._intent_vectors or {}))
             if cache.get("dimension"):
                 terminal_detail("Dimensi vektor referensi", cache.get("dimension"))
-            terminal_detail("Intent terdekat", intent.get("predicted_intent"))
+            terminal_detail("Intent terdekat", _INTENT_LABELS.get(intent.get("predicted_intent"), intent.get("predicted_intent")))
             terminal_detail(
                 "Kekuatan kecocokan intent",
                 f"{intent['similarity']:.4f}" if intent.get("similarity") is not None else "-",
@@ -587,8 +618,8 @@ class SemanticQueryUnderstanding:
         ):
             scope, entities, reason = self._decide_scope(intent, ranked)
             entity_ids = [row["heading_id"] for row in entities]
-            terminal_detail("Scope akhir", scope)
-            terminal_detail("Alasan keputusan", reason)
+            terminal_detail("Scope akhir", _SCOPE_LABELS.get(scope, scope))
+            terminal_detail("Alasan keputusan", _REASON_LABELS.get(reason, reason))
             terminal_detail(
                 "Heading terkonfirmasi",
                 ", ".join(row.get("heading", "-") for row in entities) if entities else "Tidak ada Heading yang dipastikan",
@@ -625,7 +656,7 @@ class SemanticQueryUnderstanding:
 
         return {
             "query_scope": scope,
-            "resolution_reason": reason,
+            "resolution_reason": reason,\n            "resolution_reason_label": _REASON_LABELS.get(reason, reason),
             "predicted_intent": intent["predicted_intent"],
             "intent_similarity": intent["similarity"],
             "intent_margin": intent["margin"],
