@@ -234,12 +234,15 @@ class TerminalReport:
             finally:
                 self._stage_stack.pop()
                 if self._stage_stack:
+                    # A nested request may fail but be recovered by a backup route.
+                    # Treat that as a warning unless the exception escapes the parent.
                     parent = self._stage_stack[-1]
-                    if state.get("failed"):
-                        parent["failed"] = True
-                    elif state.get("warnings"):
-                        parent["warnings"] = parent.get("warnings", 0) + state["warnings"]
-                if self._current_section is not None:
+                    if state.get("failed") or state.get("warnings"):
+                        parent["warnings"] = parent.get("warnings", 0) + max(
+                            1 if state.get("failed") else 0,
+                            state.get("warnings", 0),
+                        )
+                elif self._current_section is not None:
                     if state.get("failed"):
                         self._current_section["failed"] = True
                     elif state.get("warnings"):
