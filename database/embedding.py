@@ -471,7 +471,7 @@ def _embed_unique(texts, batch_size, task_type, max_wait):
                 f"Jalur embedding {chosen.name} gagal ({type(error).__name__}); sistem akan mencoba jalur yang tersedia.",
                 level="warning",
             )
-            _log_embedding(f"Detail kegagalan: {reason}", technical=True)
+            _log_embedding(f"Alasan jalur embedding tidak dapat dipakai: {reason}", level="warning")
             if fail_streak >= MAX_CONSECUTIVE_FAILURES:
                 _log_embedding("Terlalu banyak kegagalan berturut-turut; proses embedding dihentikan.", level="error")
                 break
