@@ -241,7 +241,7 @@ class RetrievalPipeline:
         try:
             with terminal_stage(
                 "Mencari kandidat awal",
-                f"Sistem memeriksa hingga {self.retriever.probe_k} potongan dari seluruh layanan. Hasil awal ini juga membantu mengenali topik pertanyaan.",
+                f"Sistem memeriksa hingga {getattr(self.retriever, 'probe_k', 'beberapa')} potongan dari seluruh layanan. Hasil awal ini juga membantu mengenali topik pertanyaan.",
             ):
                 probe = self.retriever.probe(query_embedding)
                 terminal_detail("Kandidat awal ditemukan", len(probe))
