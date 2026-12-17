@@ -288,52 +288,26 @@ class RetrievalPipeline:
         try:
             with terminal_stage(
                 "Semantic query understanding",
-                "Sistem mengenali intent pertanyaan, mencocokkan makna dengan nama Heading/Alias/Subheading, menggabungkan petunjuk semantic, lalu menentukan scope pencarian.",
+                "Menjalankan analisis semantic secara bertahap: klasifikasi intent, pencocokan Heading/Alias, penentuan scope, dan pencocokan Subheading.",
                 component="SemanticQueryUnderstanding.analyze()",
             ):
                 plan = self.understanding.analyze(
                     question, query_embedding, chunk_probe=probe
                 )
-                scope = plan.get("query_scope", "broad")
-                scope_labels = {
-                    "specific": "Layanan/topik tertentu",
-                    "global": "Seluruh layanan (pencarian global)",
-                    "hybrid": "Beberapa aspek informasi",
-                    "multi_entity": "Beberapa layanan sekaligus",
-                    "broad": "Belum ada layanan spesifik yang terkonfirmasi",
-                }
-                intent_labels = {
-                    "global": "mencari informasi lintas layanan",
-                    "multi_entity": "mencari atau membandingkan beberapa layanan",
-                    "hybrid": "mencari beberapa aspek informasi",
-                    "specific": "mencari layanan tertentu",
-                    "uncertain": "maksud pertanyaan belum dapat dipastikan",
-                }
+                terminal_detail("Intent akhir", plan.get("predicted_intent"))
+                terminal_detail("Scope akhir", plan.get("query_scope"))
                 terminal_detail(
-                    "Maksud yang diperkirakan",
-                    intent_labels.get(plan.get("predicted_intent"), plan.get("predicted_intent") or "-"),
+                    "Heading terpilih",
+                    ", ".join(row.get("heading", "-") for row in (plan.get("entities") or [])) or "-",
                 )
-                terminal_detail("Cakupan pencarian", scope_labels.get(scope, scope))
-                terminal_detail("Alasan keputusan scope", plan.get("resolution_reason"))
-                terminal_debug("Alasan pemilihan cakupan", plan.get("resolution_reason"))
-                terminal_debug("Skor kemiripan maksud", plan.get("intent_similarity"))
-                terminal_debug("Selisih skor maksud", plan.get("intent_margin"))
-                terminal_debug("Peringkat heading", plan.get("heading_ranking"))
-                entities = plan.get("entities") or []
-                if entities:
-                    terminal_detail(
-                        "Layanan yang dikenali",
-                        ", ".join(str(item.get("heading") or "-") for item in entities),
-                    )
-                facets = plan.get("facets") or []
-                if facets:
-                    terminal_detail(
-                        "Aspek yang dikenali",
-                        ", ".join(str(item.get("facet") or "-") for item in facets),
-                    )
+                terminal_detail(
+                    "Subheading terpilih",
+                    ", ".join(plan.get("facet_names") or []) or "-",
+                )
+                terminal_detail("Alasan scope", plan.get("resolution_reason"))
                 if plan.get("scope_warning"):
                     terminal_note(
-                        "Sistem menggunakan pencarian yang lebih luas karena layanan belum cukup meyakinkan.",
+                        "Heading belum cukup meyakinkan; sistem menggunakan cakupan pencarian yang lebih luas.",
                         level="warning",
                     )
         except Exception as exc:
