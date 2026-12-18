@@ -28,21 +28,26 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 EXCEL_DIR = PROJECT_ROOT / "data" / "Excel"
-INPUT_FILE = EXCEL_DIR / "Dataset_Ragas_Validz_v2.xlsx"
-OUTPUT_FILE = EXCEL_DIR / "ragas_dataset_generation2.xlsx"
-CHECKPOINT_FILE = EXCEL_DIR / "ragas_dataset_generation_checkpoint.xlsx"
+DEFAULT_INPUT_FILES = [
+    EXCEL_DIR / "kanim_ragas_K1_in_domain.xlsx",
+    EXCEL_DIR / "kanim_ragas_K2_near_ood.xlsx",
+    EXCEL_DIR / "kanim_ragas_K3_out_of_domain.xlsx",
+]
+OUTPUT_FILE = EXCEL_DIR / "kanim_ragas_answer_generation_90_batch15.xlsx"
+CHECKPOINT_FILE = EXCEL_DIR / "kanim_ragas_answer_generation_90_batch15_checkpoint.xlsx"
 SHEET_NAME = "Dataset Generation"
+INPUT_SHEET_NAME = "Dataset"
 
-INPUT_SHEETS = ["Indonesia", "English", "Chinese", "Japanese", "Russian"]
-
-BATCH_SIZE = 4
-MAX_BATCH_CHARS = 40_000
+# Satu request generation memproses maksimal 15 pertanyaan.
+# Ukuran batch akan diperkecil otomatis bila prompt gabungan terlalu besar.
+BATCH_SIZE = 15
+MAX_BATCH_CHARS = 60_000
 DELAY_SECONDS = 0.5
 MAX_FAILED_BATCHES = 2
-EXCEL_CELL_LIMIT = 32_000  # Batas aman di bawah limit Excel 32.767 karakter/sel.
+EXCEL_CELL_LIMIT = 32_000
 
 CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
-GENERATION_PROMPT_VERSION = "batch-markers-v2-single-item-fallback"
+GENERATION_PROMPT_VERSION = "ragas-90-category-batch15-v1"
 GENERATION_MODE = f"{GENERATION_PROMPT_VERSION}-n{BATCH_SIZE}"
 
 PENDING = "__PENDING_BATCH_ANSWER__"
@@ -76,7 +81,9 @@ def question_fingerprint(row: dict[str, Any] | pd.Series) -> str:
         "question_id": clean(row.get("question_id", "")),
         "language": clean(row.get("language", "")),
         "topic": clean(row.get("topic", "")),
+        "category_key": clean(row.get("category_key", "")),
         "question": clean(row.get("question", "")),
+        "reference": clean(row.get("reference", "")),
     }
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
@@ -115,67 +122,121 @@ def backup_existing_file(path: Path, label: str) -> Path | None:
 # ============================================================
 
 
-def load_questions() -> pd.DataFrame:
-    if not INPUT_FILE.exists():
-        raise FileNotFoundError(f"File dataset sumber tidak ditemukan: {INPUT_FILE}")
+def load_questions(
+    input_files: list[Path] | None = None,
+    sheet_name: str = INPUT_SHEET_NAME,
+) -> pd.DataFrame:
+    """Muat workbook K1/K2/K3 dan petakan kolom ke format runner."""
+    selected_files = [Path(path) for path in (input_files or DEFAULT_INPUT_FILES)]
+    if not selected_files:
+        raise ValueError("Daftar file input Excel kosong.")
 
     frames: list[pd.DataFrame] = []
 
-    with pd.ExcelFile(INPUT_FILE) as excel:
-        available_sheets = set(excel.sheet_names)
+    def source_column(frame: pd.DataFrame, name: str) -> pd.Series:
+        if name in frame.columns:
+            return frame[name].map(clean)
+        return pd.Series([""] * len(frame), index=frame.index, dtype="object")
 
-        for sheet in INPUT_SHEETS:
-            if sheet not in available_sheets:
-                print(f"[PERINGATAN] Sheet '{sheet}' tidak ditemukan, dilewati.")
-                continue
+    for input_path in selected_files:
+        if not input_path.exists():
+            raise FileNotFoundError(
+                f"File dataset tidak ditemukan: {input_path}\n"
+                "Simpan workbook K1, K2, dan K3 ke folder data/Excel atau "
+                "gunakan --input-files untuk menunjukkan lokasinya."
+            )
 
-            df = pd.read_excel(excel, sheet_name=sheet)
-            required = {"question_id", "topic", "question"}
-            missing = required - set(df.columns)
-            if missing:
-                raise ValueError(
-                    f"Sheet '{sheet}' kehilangan kolom wajib: {sorted(missing)}"
-                )
+        try:
+            with pd.ExcelFile(input_path) as excel:
+                selected_sheet = sheet_name
+                if selected_sheet not in excel.sheet_names:
+                    if len(excel.sheet_names) == 1:
+                        selected_sheet = excel.sheet_names[0]
+                    else:
+                        raise ValueError(
+                            f"Sheet '{sheet_name}' tidak ditemukan pada {input_path.name}. "
+                            f"Sheet tersedia: {excel.sheet_names}"
+                        )
+                raw = pd.read_excel(excel, sheet_name=selected_sheet)
+        except Exception as exc:
+            raise RuntimeError(
+                f"Gagal membaca workbook {input_path}: {type(exc).__name__}: {exc}"
+            ) from exc
 
-            if "reference" not in df.columns:
-                df["reference"] = ""
+        raw.columns = [str(column).strip() for column in raw.columns]
+        required = {"ID", "Kategori_Key", "user_input"}
+        missing = required - set(raw.columns)
+        if missing:
+            raise ValueError(
+                f"Workbook '{input_path.name}' tidak sesuai format dataset Kanim. "
+                f"Kolom wajib yang hilang: {sorted(missing)}"
+            )
 
-            df = df[["question_id", "topic", "question", "reference"]].copy()
-            for column in df.columns:
-                df[column] = df[column].map(clean)
+        mapped = pd.DataFrame({
+            "question_id": source_column(raw, "ID"),
+            "language": ["Indonesia"] * len(raw),
+            "topic": source_column(raw, "Kategori_Key"),
+            "question": source_column(raw, "user_input"),
+            "reference": source_column(raw, "reference"),
+            "category": source_column(raw, "Kategori"),
+            "category_key": source_column(raw, "Kategori_Key"),
+            "reference_contexts": source_column(raw, "reference_contexts"),
+            "heading_source": source_column(raw, "Heading_Sumber"),
+            "subheading_source": source_column(raw, "Subheading_Sumber"),
+            "source_pages": source_column(raw, "Halaman_Sumber"),
+            "expected_retrieval": source_column(raw, "Expected_Retrieval"),
+            "expected_llm_call": source_column(raw, "Expected_LLM_Call"),
+            "expected_behavior": source_column(raw, "Expected_Behavior"),
+            "evaluation_notes": source_column(raw, "Catatan_Evaluasi"),
+            "input_file": [input_path.name] * len(raw),
+        })
 
-            df["language"] = sheet
-            df = df[df["question"].ne("")].copy()
-            frames.append(df)
+        mapped = mapped[mapped["question"].ne("")].copy()
+        mapped = mapped[mapped["question_id"].ne("")].copy()
+        if mapped.empty:
+            print(f"[PERINGATAN] Tidak ada pertanyaan valid pada {input_path.name}; dilewati.")
+            continue
+
+        categories = sorted(set(mapped["category_key"]) - {""})
+        if len(categories) > 1:
+            raise ValueError(
+                f"Workbook '{input_path.name}' berisi lebih dari satu Kategori_Key: "
+                f"{categories}. Satu workbook seharusnya mewakili satu kategori."
+            )
+        if mapped["category_key"].eq("").any():
+            raise ValueError(
+                f"Workbook '{input_path.name}' memiliki baris tanpa Kategori_Key."
+            )
+
+        category_label = categories[0] if categories else "UNKNOWN"
+        print(
+            f"[INPUT] {input_path.name:<42} | "
+            f"{category_label:<3} | {len(mapped):>3} pertanyaan"
+        )
+        frames.append(mapped)
 
     if not frames:
-        raise ValueError("Tidak ada sheet pertanyaan yang berhasil dibaca.")
+        raise ValueError("Tidak ada pertanyaan yang berhasil dibaca dari file Excel.")
 
     result = pd.concat(frames, ignore_index=True)
-
-    if result["question_id"].eq("").any():
-        bad_rows = result.index[result["question_id"].eq("")].tolist()[:10]
-        raise ValueError(
-            "Ada question_id kosong pada dataset sumber. "
-            f"Indeks baris (mulai dari 0): {bad_rows}"
-        )
-
     duplicate_mask = result.duplicated(
         subset=["question_id", "language"], keep=False
     )
     if duplicate_mask.any():
         duplicates = result.loc[
-            duplicate_mask, ["question_id", "language", "question"]
-        ].head(10)
+            duplicate_mask,
+            ["question_id", "category_key", "language", "question", "input_file"],
+        ].head(20)
         raise ValueError(
-            "Ditemukan kombinasi question_id + language yang duplikat. "
-            "Perbaiki ID pada dataset sumber agar checkpoint tidak tertukar.\n"
+            "Ditemukan ID pertanyaan duplikat antar-workbook. "
+            "ID harus unik agar checkpoint tidak tertukar.\n"
             f"{duplicates.to_string(index=False)}"
         )
 
     result.insert(0, "row_id", range(1, len(result) + 1))
+    counts = result.groupby("category_key")["question_id"].count().to_dict()
+    print(f"[INPUT] Total pertanyaan: {len(result)} | Distribusi kategori: {counts}")
     return result.reset_index(drop=True)
-
 
 # ============================================================
 # CHECKPOINT
@@ -321,14 +382,11 @@ def plan_resume(
         # Ambil hasil teknis lama, tetapi metadata sumber diperbarui dari Excel
         # input saat ini agar topic/reference/row_id tidak tertinggal.
         merged = dict(matching_candidate)
+        # Gunakan metadata lengkap dari workbook saat ini agar kategori, expected
+        # behavior, dan reference_contexts tidak tertinggal di checkpoint lama.
+        merged.update(source)
         merged.update(
             {
-                "row_id": int(source["row_id"]),
-                "question_id": clean(source["question_id"]),
-                "language": clean(source["language"]),
-                "topic": clean(source["topic"]),
-                "question": clean(source["question"]),
-                "reference": clean(source.get("reference", "")),
                 "source_question_fingerprint": question_fingerprint(source),
                 "current_pipeline_signature": current_signature,
                 "resume_reused": True,
@@ -354,13 +412,12 @@ def plan_resume(
 # ============================================================
 
 
-def pipeline_signature() -> str:
-    """Buat signature untuk audit versi kode, prompt, retrieval, dan database."""
+def pipeline_signature(batch_size: int | None = None) -> str:
+    """Signature kode + ukuran batch + identitas file SQLite Knowledge Base."""
     digest = hashlib.sha256()
-    digest.update(GENERATION_MODE.encode("utf-8"))
+    active_batch_size = int(batch_size or BATCH_SIZE)
+    digest.update(f"{GENERATION_PROMPT_VERSION}-n{active_batch_size}".encode("utf-8"))
 
-    # Signature dipertahankan untuk audit. Dalam mode resume normal, signature
-    # yang berbeda tidak otomatis membuang jawaban sukses dari checkpoint.
     try:
         digest.update(Path(__file__).read_bytes())
     except OSError:
@@ -370,20 +427,28 @@ def pipeline_signature() -> str:
         folder = PROJECT_ROOT / folder_name
         if not folder.exists():
             continue
-        for path in sorted(folder.glob("*.py")):
+        for source_path in sorted(folder.glob("*.py")):
             try:
-                digest.update(str(path.relative_to(PROJECT_ROOT)).encode("utf-8"))
-                digest.update(path.read_bytes())
+                digest.update(str(source_path.relative_to(PROJECT_ROOT)).encode("utf-8"))
+                digest.update(source_path.read_bytes())
             except OSError:
                 continue
 
+    # Retrieval produksi memakai SQLite; jangan mengikat signature ke ChromaDB legacy.
     try:
-        from database.chroma_db import get_active_generation
+        from config import KNOWLEDGE_DB_PATH
 
-        digest.update(str(get_active_generation()).encode("utf-8"))
-    except Exception:
-        # Database generation mungkin belum tersedia. Signature kode tetap dibuat.
-        digest.update(b"database-generation-unavailable")
+        database_path = Path(KNOWLEDGE_DB_PATH).expanduser()
+        digest.update(str(database_path.resolve()).encode("utf-8"))
+        if database_path.exists():
+            stat = database_path.stat()
+            digest.update(f"{stat.st_size}:{stat.st_mtime_ns}".encode("utf-8"))
+        else:
+            digest.update(b"sqlite-knowledge-base-not-found")
+    except Exception as exc:
+        digest.update(
+            f"sqlite-signature-unavailable:{type(exc).__name__}".encode("utf-8")
+        )
 
     return digest.hexdigest()[:12]
 
@@ -544,13 +609,22 @@ def parse_answers(response_text: str, expected_count: int) -> dict[int, str]:
     return found
 
 
-def group_by_size(items: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+def group_by_size(
+    items: list[dict[str, Any]],
+    *,
+    use_full_prompt: bool = False,
+) -> list[list[dict[str, Any]]]:
+    """Pecah batch jika estimasi isi prompt melewati batas aman."""
     groups: list[list[dict[str, Any]]] = []
     current: list[dict[str, Any]] = []
     current_size = 0
 
     for item in items:
-        item_size = len(item.get("context", "")) + len(item.get("question", ""))
+        if use_full_prompt:
+            item_size = len(item.get("prompt", ""))
+        else:
+            # Pada template gabungan, aturan prompt dipakai sekali bersama-sama.
+            item_size = len(item.get("context", "")) + len(item.get("question", ""))
         if current and current_size + item_size > MAX_BATCH_CHARS:
             groups.append(current)
             current = []
@@ -570,16 +644,42 @@ def group_by_size(items: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
 # ============================================================
 
 
-def _record_call(prompt: str, call, wait, stats: dict[str, Any]) -> str:
+def _record_call(
+    prompt: str,
+    call,
+    wait,
+    stats: dict[str, Any],
+    item_keys: list[int],
+) -> tuple[str, float]:
+    """Kirim satu request dan catat latency aktual untuk semua item dalam request."""
+    wait_started = time.perf_counter()
     wait()
-    started = time.perf_counter()
-    try:
-        return call(prompt)
-    finally:
-        stats["requests"] += 1
-        stats["seconds"] += time.perf_counter() - started
-        stats["prompt_chars"] += len(prompt)
+    wait_seconds = time.perf_counter() - wait_started
+    request_started = time.perf_counter()
 
+    try:
+        response = call(prompt)
+        return response, time.perf_counter() - request_started
+    finally:
+        elapsed = time.perf_counter() - request_started
+        stats["requests"] += 1
+        stats["seconds"] += elapsed
+        stats["prompt_chars"] += len(prompt)
+        stats["last_request_seconds"] = elapsed
+
+        item_metrics = stats.setdefault("item_metrics", {})
+        for key in item_keys:
+            metric = item_metrics.setdefault(
+                key,
+                {
+                    "request_attempts": 0,
+                    "attempt_seconds_total": 0.0,
+                    "rate_limiter_wait_seconds": 0.0,
+                },
+            )
+            metric["request_attempts"] += 1
+            metric["attempt_seconds_total"] += elapsed
+            metric["rate_limiter_wait_seconds"] += wait_seconds
 
 def _split_for_retry(items: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
     if len(items) <= 1:
@@ -598,8 +698,14 @@ def solve_items(
     if len(items) == 1:
         item = items[0]
         try:
-            answer = clean(_record_call(item["prompt"], call, wait, stats))
+            response_text, response_seconds = _record_call(
+                item["prompt"], call, wait, stats, [item["key"]]
+            )
+            answer = clean(response_text)
             if answer:
+                stats.setdefault("successful_response_seconds", {})[item["key"]] = response_seconds
+                stats.setdefault("successful_response_mode", {})[item["key"]] = "single_prompt"
+                stats.setdefault("successful_response_batch_size", {})[item["key"]] = 1
                 return {item["key"]: (answer, "single_prompt")}
             return {item["key"]: (None, "jawaban kosong")}
         except Exception as exc:
@@ -608,7 +714,9 @@ def solve_items(
 
     prompt = build_batch_prompt(items, parts)
     try:
-        response_text = _record_call(prompt, call, wait, stats)
+        response_text, response_seconds = _record_call(
+            prompt, call, wait, stats, [item["key"] for item in items]
+        )
     except Exception as exc:
         print(
             f"    [batch] API gagal untuk {len(items)} item "
@@ -620,12 +728,19 @@ def solve_items(
         return result
 
     parsed = parse_answers(response_text, len(items))
-    result = {
-        items[index - 1]["key"]: (answer, "batch")
-        for index, answer in parsed.items()
-    }
-    missing = [item for index, item in enumerate(items, 1) if index not in parsed]
+    result: dict[int, tuple[str | None, str]] = {}
+    successful_seconds = stats.setdefault("successful_response_seconds", {})
+    successful_modes = stats.setdefault("successful_response_mode", {})
+    successful_sizes = stats.setdefault("successful_response_batch_size", {})
 
+    for index, answer in parsed.items():
+        item_key = items[index - 1]["key"]
+        result[item_key] = (answer, "batch")
+        successful_seconds[item_key] = response_seconds
+        successful_modes[item_key] = "batch"
+        successful_sizes[item_key] = len(items)
+
+    missing = [item for index, item in enumerate(items, 1) if index not in parsed]
     if not missing:
         return result
 
@@ -645,7 +760,6 @@ def solve_items(
 
     return result
 
-
 # ============================================================
 # RETRIEVAL PER BARIS DAN PERSIAPAN JAWABAN
 # ============================================================
@@ -659,7 +773,11 @@ def fit_contexts(contexts: list[str]) -> tuple[list[str], int]:
     return kept, len(contexts) - len(kept)
 
 
-def prepare_row(chatbot, row: pd.Series, signature: str) -> tuple[dict[str, Any], dict[str, Any] | None]:
+def prepare_row(
+    chatbot,
+    row: pd.Series,
+    signature: str,
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Jalankan retrieval satu pertanyaan dan siapkan item untuk LLM bila diperlukan."""
     base = {
         "row_id": int(row["row_id"]),
@@ -668,6 +786,17 @@ def prepare_row(chatbot, row: pd.Series, signature: str) -> tuple[dict[str, Any]
         "topic": clean(row["topic"]),
         "question": clean(row["question"]),
         "reference": clean(row.get("reference", "")),
+        "category": clean(row.get("category", "")),
+        "category_key": clean(row.get("category_key", "")),
+        "reference_contexts": clean(row.get("reference_contexts", "")),
+        "heading_source": clean(row.get("heading_source", "")),
+        "subheading_source": clean(row.get("subheading_source", "")),
+        "source_pages": clean(row.get("source_pages", "")),
+        "expected_retrieval": clean(row.get("expected_retrieval", "")),
+        "expected_llm_call": clean(row.get("expected_llm_call", "")),
+        "expected_behavior": clean(row.get("expected_behavior", "")),
+        "evaluation_notes": clean(row.get("evaluation_notes", "")),
+        "input_file": clean(row.get("input_file", "")),
         "pipeline_signature": signature,
         "current_pipeline_signature": signature,
         "generation_mode": GENERATION_MODE,
@@ -681,6 +810,7 @@ def prepare_row(chatbot, row: pd.Series, signature: str) -> tuple[dict[str, Any]
         # Setiap pertanyaan berdiri sendiri, tanpa riwayat percakapan.
         reply = chatbot.ask(base["question"], evaluation=True)
     except Exception as exc:
+        retrieval_seconds = time.perf_counter() - started
         return (
             {
                 **base,
@@ -691,14 +821,28 @@ def prepare_row(chatbot, row: pd.Series, signature: str) -> tuple[dict[str, Any]
                 "found": False,
                 "retrieval_status": "exception",
                 "context_count": 0,
-                "seconds_total": round(time.perf_counter() - started, 2),
+                "contexts_dropped_for_excel": 0,
+                "prompt_chars": 0,
+                "seconds_retrieval": round(retrieval_seconds, 3),
+                "seconds_total": round(retrieval_seconds, 3),
                 "seconds_llm": 0.0,
+                "response_time_seconds": 0.0,
+                "llm_request_attempts": 0,
+                "llm_attempt_seconds_total": 0.0,
+                "rate_limiter_wait_seconds": 0.0,
+                "llm_response_mode": "not_called",
+                "llm_response_batch_size": 0,
             },
             None,
         )
 
+    retrieval_seconds = time.perf_counter() - started
     contexts, dropped = fit_contexts(
-        [clean(context) for context in (reply.get("evaluation_contexts") or []) if clean(context)]
+        [
+            clean(context)
+            for context in (reply.get("evaluation_contexts") or [])
+            if clean(context)
+        ]
     )
     analysis = reply.get("analysis") or {}
     score = reply.get("semantic_score") or {}
@@ -710,7 +854,11 @@ def prepare_row(chatbot, row: pd.Series, signature: str) -> tuple[dict[str, Any]
         **base,
         "retrieved_contexts": json.dumps(contexts, ensure_ascii=False),
         "response": answer,
-        "generation_status": "pending" if needs_llm else ("success" if answer else "error: jawaban kosong"),
+        "generation_status": (
+            "pending"
+            if needs_llm
+            else ("success" if answer else "error: jawaban kosong")
+        ),
         "llm_called": needs_llm,
         "found": bool(reply.get("found")),
         "retrieval_status": reply.get("status"),
@@ -723,15 +871,22 @@ def prepare_row(chatbot, row: pd.Series, signature: str) -> tuple[dict[str, Any]
         "heading_score": score.get("heading"),
         "subheading_score": score.get("subheading"),
         "prompt_chars": len(prompt),
-        "seconds_total": round(time.perf_counter() - started, 2),
+        "seconds_retrieval": round(retrieval_seconds, 3),
+        "seconds_total": round(retrieval_seconds, 3),
         "seconds_llm": 0.0,
+        "response_time_seconds": 0.0,
+        "llm_request_attempts": 0,
+        "llm_attempt_seconds_total": 0.0,
+        "rate_limiter_wait_seconds": 0.0,
+        "llm_response_mode": "pending" if needs_llm else "not_called",
+        "llm_response_batch_size": 0,
     }
 
     if not needs_llm:
         return output, None
 
     return output, {
-        "key": None,  # diisi saat answer_batch
+        "key": None,
         "question_id": base["question_id"],
         "language": base["language"],
         "question": reply.get("question") or base["question"],
@@ -741,30 +896,63 @@ def prepare_row(chatbot, row: pd.Series, signature: str) -> tuple[dict[str, Any]
 
 
 def answer_batch(entries, parts, call, wait) -> None:
-    """Isi response dan generation_status untuk daftar (baris_output, item_prompt)."""
+    """Isi jawaban serta catat latency request aktual untuk setiap item."""
     items = [
         {**item, "key": key}
         for key, (_output, item) in enumerate(entries)
     ]
-
-    stats = {"requests": 0, "seconds": 0.0, "prompt_chars": 0}
+    stats: dict[str, Any] = {
+        "requests": 0,
+        "seconds": 0.0,
+        "prompt_chars": 0,
+        "item_metrics": {},
+        "successful_response_seconds": {},
+        "successful_response_mode": {},
+        "successful_response_batch_size": {},
+    }
     answers: dict[int, tuple[str | None, str]] = {}
     error_text = ""
 
     try:
-        for group in group_by_size(items):
+        for group in group_by_size(items, use_full_prompt=parts is None):
             answers.update(solve_items(group, parts, call, wait, stats))
     except Exception as exc:
         error_text = f"error: {type(exc).__name__}: {exc}"[:300]
         print(f"    [batch] GAGAL: {error_text}")
 
-    per_item_seconds = round(stats["seconds"] / max(len(entries), 1), 2)
-
     for key, (output, _item) in enumerate(entries):
         answer, note = answers.get(key, (None, ""))
-        output["seconds_llm"] = per_item_seconds
-        output["llm_requests_in_batch"] = stats["requests"]
-        output["batch_prompt_chars"] = stats["prompt_chars"]
+        metric = stats["item_metrics"].get(key, {})
+        response_seconds = float(
+            stats["successful_response_seconds"].get(key, 0.0) or 0.0
+        )
+
+        output["seconds_llm"] = round(response_seconds, 3)
+        output["response_time_seconds"] = round(response_seconds, 3)
+        output["llm_attempt_seconds_total"] = round(
+            float(metric.get("attempt_seconds_total", 0.0) or 0.0), 3
+        )
+        output["llm_request_attempts"] = int(metric.get("request_attempts", 0) or 0)
+        output["rate_limiter_wait_seconds"] = round(
+            float(metric.get("rate_limiter_wait_seconds", 0.0) or 0.0), 3
+        )
+        output["llm_response_mode"] = stats["successful_response_mode"].get(
+            key, "failed_or_missing"
+        )
+        output["llm_response_batch_size"] = int(
+            stats["successful_response_batch_size"].get(key, 0) or 0
+        )
+        output["llm_requests_in_batch"] = int(stats["requests"])
+        output["batch_prompt_chars"] = int(stats["prompt_chars"])
+        # Durasi total mencakup retrieval, semua percobaan API, dan waktu antrean.
+        # Latency request yang menghasilkan jawaban tetap disimpan terpisah pada
+        # response_time_seconds / seconds_llm.
+        output["seconds_total"] = round(
+            float(output.get("seconds_retrieval", 0.0) or 0.0)
+            + float(metric.get("attempt_seconds_total", 0.0) or 0.0)
+            + float(metric.get("rate_limiter_wait_seconds", 0.0) or 0.0),
+            3,
+        )
 
         if answer:
             output["response"] = answer[:EXCEL_CELL_LIMIT]
@@ -775,67 +963,111 @@ def answer_batch(entries, parts, call, wait) -> None:
                 f"error: {note or 'jawaban tidak ditemukan dalam respons batch'}"
             )
 
-
 # ============================================================
 # OUTPUT EXCEL DAN PENGGABUNGAN CHECKPOINT
 # ============================================================
 
 
 def save_excel(dataframe: pd.DataFrame, path: Path) -> None:
-    """Simpan Excel secara atomik agar file lama tetap aman jika penulisan gagal."""
+    """Simpan hasil generasi, ringkasan kategori, dan waktu respons aktual."""
     from openpyxl.styles import Alignment, Font, PatternFill
 
     path.parent.mkdir(parents=True, exist_ok=True)
     temp_path = path.with_name(
         f".{path.stem}.{os.getpid()}.{time.time_ns()}.tmp{path.suffix}"
     )
-
     if dataframe.empty:
         raise ValueError(f"Tidak menyimpan DataFrame kosong ke {path}")
 
-    # Menjaga kompatibilitas jika checkpoint lama tidak memiliki sebagian
-    # kolom statistik tambahan. Nilai hasil utama tetap dipertahankan.
     dataframe = dataframe.copy()
     optional_defaults = {
         "llm_called": False,
         "found": False,
         "context_count": 0,
         "retrieval_status": "",
+        "seconds_retrieval": 0.0,
+        "seconds_llm": 0.0,
+        "response_time_seconds": 0.0,
+        "llm_request_attempts": 0,
+        "llm_attempt_seconds_total": 0.0,
+        "rate_limiter_wait_seconds": 0.0,
+        "llm_response_mode": "not_called",
+        "llm_response_batch_size": 0,
     }
     for column, default_value in optional_defaults.items():
         if column not in dataframe.columns:
             dataframe[column] = default_value
 
-    summary = (
-        dataframe.groupby("language", dropna=False)
+    dataframe["llm_called"] = dataframe["llm_called"].fillna(False).astype(bool)
+
+    summary_source = dataframe.copy()
+    successful_llm_rows = (
+        summary_source["llm_called"]
+        & summary_source["generation_status"].eq("success")
+    )
+    summary_source["_response_time_for_summary"] = pd.to_numeric(
+        summary_source["response_time_seconds"], errors="coerce"
+    ).where(successful_llm_rows)
+    summary_source["_retrieval_time_for_summary"] = pd.to_numeric(
+        summary_source["seconds_retrieval"], errors="coerce"
+    )
+
+    group_columns = ["category_key"]
+    if "category" in summary_source.columns:
+        group_columns.append("category")
+
+    summary_category = (
+        summary_source.groupby(group_columns, dropna=False)
         .agg(
             jumlah_pertanyaan=("question_id", "count"),
-            jawaban_sukses=(
-                "generation_status",
-                lambda statuses: int((statuses == "success").sum()),
+            retrieval_found=(
+                "found",
+                lambda values: int(values.fillna(False).astype(bool).sum()),
             ),
             llm_dipanggil=(
                 "llm_called",
                 lambda values: int(values.fillna(False).astype(bool).sum()),
             ),
-            retrieval_found=(
-                "found",
-                lambda values: int(values.fillna(False).astype(bool).sum()),
+            jawaban_sukses=(
+                "generation_status",
+                lambda values: int((values == "success").sum()),
             ),
             rata_rata_context=("context_count", "mean"),
+            rata_rata_retrieval_detik=("_retrieval_time_for_summary", "mean"),
+            rata_rata_response_time_detik=("_response_time_for_summary", "mean"),
+            maksimum_response_time_detik=("_response_time_for_summary", "max"),
+            rata_rata_request_attempts=("llm_request_attempts", "mean"),
         )
         .reset_index()
     )
 
+    response_values = summary_source["_response_time_for_summary"].dropna()
+    summary_total = pd.DataFrame([{
+        "total_pertanyaan": len(dataframe),
+        "retrieval_found": int(dataframe["found"].fillna(False).astype(bool).sum()),
+        "llm_dipanggil": int(dataframe["llm_called"].sum()),
+        "jawaban_sukses": int((dataframe["generation_status"] == "success").sum()),
+        "rata_rata_response_time_detik": (
+            float(response_values.mean()) if not response_values.empty else None
+        ),
+        "maksimum_response_time_detik": (
+            float(response_values.max()) if not response_values.empty else None
+        ),
+    }])
+
     try:
         with pd.ExcelWriter(temp_path, engine="openpyxl") as writer:
             dataframe.to_excel(writer, index=False, sheet_name=SHEET_NAME)
-            summary.to_excel(writer, index=False, sheet_name="Ringkasan")
+            summary_category.to_excel(
+                writer, index=False, sheet_name="Ringkasan Kategori"
+            )
+            summary_total.to_excel(
+                writer, index=False, sheet_name="Ringkasan Total"
+            )
 
             for worksheet in writer.book.worksheets:
                 worksheet.freeze_panes = "A2"
                 worksheet.auto_filter.ref = worksheet.dimensions
-
                 for cell in worksheet[1]:
                     cell.font = Font(bold=True, color="FFFFFF")
                     cell.fill = PatternFill("solid", fgColor="1F4E78")
@@ -853,12 +1085,36 @@ def save_excel(dataframe: pd.DataFrame, path: Path) -> None:
                         max(width + 2, 12), 60
                     )
 
-                for row in worksheet.iter_rows():
-                    for cell in row:
+                for row_cells in worksheet.iter_rows():
+                    for cell in row_cells:
                         cell.alignment = Alignment(vertical="top", wrap_text=True)
 
-        # Karena file sementara berada di folder yang sama, os.replace bersifat
-        # atomik pada filesystem yang sama. File target lama tetap ada bila gagal.
+                header_positions = {
+                    cell.value: cell.column
+                    for cell in worksheet[1]
+                    if cell.value is not None
+                }
+                duration_columns = {
+                    "seconds_retrieval",
+                    "seconds_llm",
+                    "response_time_seconds",
+                    "llm_attempt_seconds_total",
+                    "rate_limiter_wait_seconds",
+                    "rata_rata_retrieval_detik",
+                    "rata_rata_response_time_detik",
+                    "maksimum_response_time_detik",
+                }
+                for column_name in duration_columns:
+                    column_index = header_positions.get(column_name)
+                    if column_index:
+                        for cells in worksheet.iter_rows(
+                            min_row=2,
+                            min_col=column_index,
+                            max_col=column_index,
+                        ):
+                            cells[0].number_format = "0.000"
+
+        # Penulisan atomik: file lama tidak hilang bila export gagal.
         os.replace(temp_path, path)
 
     except PermissionError as exc:
@@ -872,7 +1128,6 @@ def save_excel(dataframe: pd.DataFrame, path: Path) -> None:
                 temp_path.unlink()
             except OSError:
                 pass
-
 
 def combine(records: list[dict[str, Any]]) -> pd.DataFrame:
     if not records:
@@ -893,36 +1148,89 @@ def combine(records: list[dict[str, Any]]) -> pd.DataFrame:
 
 
 def main() -> None:
+    global OUTPUT_FILE, CHECKPOINT_FILE, GENERATION_MODE
     parser = argparse.ArgumentParser(
-        description="Generate jawaban chatbot dengan checkpoint/resume per pertanyaan."
+        description=(
+            "Generate jawaban RAGAS dari dataset K1/K2/K3. "
+            "Default maksimal 15 pertanyaan untuk setiap request generation."
+        )
+    )
+    parser.add_argument(
+        "--input-files",
+        nargs="+",
+        type=Path,
+        default=DEFAULT_INPUT_FILES,
+        help="Path workbook K1, K2, K3. Default: tiga file di data/Excel.",
+    )
+    parser.add_argument(
+        "--sheet-name",
+        default=INPUT_SHEET_NAME,
+        help=f"Nama sheet sumber (default: {INPUT_SHEET_NAME}).",
+    )
+    parser.add_argument(
+        "--output-file",
+        type=Path,
+        default=OUTPUT_FILE,
+        help="Lokasi workbook hasil generation.",
+    )
+    parser.add_argument(
+        "--checkpoint-file",
+        type=Path,
+        default=CHECKPOINT_FILE,
+        help="Lokasi workbook checkpoint/resume.",
+    )
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=BATCH_SIZE,
+        help=f"Jumlah pertanyaan per batch (default {BATCH_SIZE}, maksimum 15).",
+    )
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="Batasi jumlah pertanyaan untuk uji awal, misalnya --limit 6.",
     )
     parser.add_argument(
         "--fresh",
         action="store_true",
-        help="Abaikan checkpoint dan proses semua pertanyaan dari awal.",
+        help="Abaikan checkpoint dan proses ulang semua pertanyaan.",
     )
     parser.add_argument(
         "--strict-signature",
         action="store_true",
-        help=(
-            "Gunakan kembali jawaban sukses hanya jika pipeline_signature sama. "
-            "Default: tetap gunakan jawaban sukses jika identitas dan isi pertanyaan sama."
-        ),
+        help="Gunakan kembali hasil sukses hanya jika pipeline signature sama.",
     )
     args = parser.parse_args()
 
-    questions = load_questions()
-    signature = pipeline_signature()
+    if not 1 <= args.batch_size <= 15:
+        raise ValueError("--batch-size harus berada antara 1 sampai 15.")
+    if args.limit is not None and args.limit < 1:
+        raise ValueError("--limit harus lebih besar dari 0.")
 
+    OUTPUT_FILE = args.output_file
+    CHECKPOINT_FILE = args.checkpoint_file
+    GENERATION_MODE = f"{GENERATION_PROMPT_VERSION}-n{args.batch_size}"
+
+    questions = load_questions(args.input_files, args.sheet_name)
+    if args.limit is not None:
+        questions = questions.head(args.limit).copy()
+
+    signature = pipeline_signature(args.batch_size)
+
+    print("\n" + "=" * 76)
+    print("GENERATE ANSWER DATASET | K1 IN-DOMAIN / K2 NEAR-OOD / K3 OUT-OF-DOMAIN")
     print("=" * 76)
-    print("GENERATE DATASET JAWABAN CHATBOT - KANTOR IMIGRASI DENPASAR")
-    print("=" * 76)
-    print(f"Project root       : {PROJECT_ROOT}")
-    print(f"File input         : {INPUT_FILE}")
-    print(f"Jumlah pertanyaan  : {len(questions)}")
-    print(f"Pipeline signature : {signature}")
-    print(f"Mode LLM           : batch maksimal {BATCH_SIZE} pertanyaan/request")
-    print("Fallback            : batch dipecah otomatis; item tunggal memakai prompt asli")
+    print(f"Project root          : {PROJECT_ROOT}")
+    print("File input:")
+    for input_path in args.input_files:
+        print(f"  - {input_path}")
+    print(f"Jumlah pertanyaan     : {len(questions)}")
+    print(f"Pertanyaan per batch  : {args.batch_size}")
+    print(f"Batas karakter batch  : {MAX_BATCH_CHARS:,}")
+    print(f"Pipeline signature    : {signature}")
+    print(f"File hasil            : {OUTPUT_FILE}")
+    print(f"Checkpoint            : {CHECKPOINT_FILE}")
 
     if args.fresh:
         if CHECKPOINT_FILE.exists():
@@ -948,14 +1256,12 @@ def main() -> None:
 
     if resume_stats["signature_mismatch"] and not args.strict_signature:
         print(
-            "[PERINGATAN] Ada jawaban sukses dari signature pipeline berbeda. "
-            "Jawaban digunakan kembali karena question_id, language, topic, "
-            "dan teks pertanyaan masih sama. Periksa apakah perubahan kode/KB "
-            "memengaruhi makna hasil sebelum menggabungkan hasil evaluasi."
+            "[PERINGATAN] Ada hasil dari signature pipeline berbeda. "
+            "Hasil digunakan kembali hanya bila ID, kategori, dan teks pertanyaan cocok. "
+            "Gunakan --strict-signature untuk memaksa proses ulang."
         )
-
     if args.strict_signature:
-        print("[MODE] --strict-signature aktif: signature harus sama untuk resume.")
+        print("[MODE] --strict-signature aktif.")
 
     print("-" * 76)
 
@@ -966,14 +1272,12 @@ def main() -> None:
     stopped_early = False
     interrupted = False
 
-    # Buat snapshot checkpoint sebelum ada penulisan baru.
     if not args.fresh and not pending.empty and CHECKPOINT_FILE.exists():
         backup_existing_file(CHECKPOINT_FILE, "before_resume")
 
     if pending.empty:
-        print("[INFO] Semua pertanyaan sudah memiliki jawaban sukses yang cocok.")
+        print("[INFO] Semua pertanyaan sudah memiliki hasil sukses yang cocok.")
     else:
-        # Inisialisasi chatbot hanya bila memang ada pertanyaan yang perlu diproses.
         from LLM.chatbot import ImmigrationChatbot
 
         chatbot = ImmigrationChatbot()
@@ -983,25 +1287,27 @@ def main() -> None:
         if parts is None:
             print(
                 "[PERINGATAN] Template prompt_builder tidak bisa dipecah. "
-                "Setiap item akan dikirim menggunakan prompt lengkapnya sendiri."
+                "Fallback akan menggunakan prompt lengkap tiap item; ukuran batch "
+                "mungkin lebih kecil dari 15."
             )
 
         rows = [row for _, row in pending.iterrows()]
-        total_batches = (len(rows) + BATCH_SIZE - 1) // BATCH_SIZE
+        total_batches = (len(rows) + args.batch_size - 1) // args.batch_size
+        print(f"\nEstimasi batch utama  : {total_batches}")
 
         try:
-            for start in range(0, len(rows), BATCH_SIZE):
-                chunk = rows[start : start + BATCH_SIZE]
-                batch_number = start // BATCH_SIZE + 1
+            for start in range(0, len(rows), args.batch_size):
+                chunk = rows[start : start + args.batch_size]
+                batch_number = start // args.batch_size + 1
                 print(
-                    f"\n>> Batch {batch_number}/{total_batches} "
-                    f"({len(chunk)} pertanyaan)"
+                    f"\n>> BATCH {batch_number}/{total_batches} "
+                    f"| {len(chunk)} pertanyaan | target maksimal 1 request awal"
                 )
 
                 outputs: list[dict[str, Any]] = []
                 entries: list[tuple[dict[str, Any], dict[str, Any]]] = []
 
-                # Tahap 1: retrieval untuk setiap pertanyaan.
+                # Tahap 1: retrieval dijalankan satu per satu; generation ditahan.
                 for row in chunk:
                     output, item = prepare_row(chatbot, row, signature)
                     outputs.append(output)
@@ -1010,7 +1316,13 @@ def main() -> None:
                     if DELAY_SECONDS > 0:
                         time.sleep(DELAY_SECONDS)
 
-                # Tahap 2: generate jawaban LLM untuk item yang membutuhkan LLM.
+                skipped_llm = len(outputs) - len(entries)
+                print(
+                    f"   Retrieval selesai: {len(outputs)} | "
+                    f"perlu LLM: {len(entries)} | LLM dilewati: {skipped_llm}"
+                )
+
+                # Tahap 2: LLM menjawab batch item yang lolos retrieval.
                 if entries:
                     counter = {"n": 0}
 
@@ -1021,33 +1333,32 @@ def main() -> None:
                     answer_batch(entries, parts, counted_call, limiter.wait)
                     llm_requests += counter["n"]
                     print(
-                        f"   LLM: {len(entries)} item, "
-                        f"{counter['n']} request pada batch ini"
+                        f"   Request generation aktual: {counter['n']} "
+                        "(termasuk retry atau pecahan batch bila diperlukan)"
                     )
 
                 for output in outputs:
                     status = clean(output.get("generation_status", ""))
                     marker = "OK" if status == "success" else "!!"
+                    response_seconds = float(output.get("response_time_seconds", 0.0) or 0.0)
                     print(
                         f"[{marker}] {output.get('question_id', ''):<8} | "
-                        f"{output.get('language', ''):<10} | "
+                        f"{output.get('category_key', ''):<3} | "
                         f"{output.get('context_count', 0):>2} context | "
-                        f"{output.get('retrieval_status', '')} | {status[:70]}"
+                        f"retrieval={output.get('retrieval_status', ''):<18} | "
+                        f"response={response_seconds:.3f}s | {status[:48]}"
                     )
 
-                # Commit satu batch sekaligus. Jika proses terhenti di batch
-                # berikutnya, batch yang sudah tersimpan tidak perlu diulang.
+                # Commit per outer batch agar proses dapat di-resume.
                 records.extend(outputs)
                 processed_count += len(outputs)
                 current_dataframe = combine(records)
                 save_excel(current_dataframe, CHECKPOINT_FILE)
                 print(
-                    f"   [CHECKPOINT] Tersimpan: {len(current_dataframe)} baris, "
+                    f"   [CHECKPOINT] {len(current_dataframe)} baris tersimpan | "
                     f"{int((current_dataframe['generation_status'] == 'success').sum())} sukses"
                 )
 
-                # Hitung batch gagal berdasarkan seluruh output batch, termasuk
-                # kegagalan retrieval yang tidak pernah memanggil LLM.
                 all_failed = bool(outputs) and all(
                     clean(output.get("generation_status", "")) != "success"
                     for output in outputs
@@ -1060,8 +1371,8 @@ def main() -> None:
                 if failed_batches_in_a_row >= MAX_FAILED_BATCHES:
                     print(
                         f"\n[BERHENTI] {failed_batches_in_a_row} batch berturut-turut "
-                        "gagal seluruhnya. Progres sudah tersimpan. Periksa API, "
-                        "kuota, koneksi, atau retrieval lalu jalankan ulang script."
+                        "gagal seluruhnya. Progres sudah disimpan. Periksa API, "
+                        "kuota, koneksi, atau retrieval lalu jalankan ulang."
                     )
                     stopped_early = True
                     break
@@ -1070,7 +1381,7 @@ def main() -> None:
             interrupted = True
             print(
                 "\n[INTERRUPT] Proses dihentikan pengguna. Batch yang sudah selesai "
-                "tetap tersimpan di checkpoint; batch yang belum selesai akan dicoba lagi."
+                "tetap tersimpan; batch aktif akan dicoba kembali saat resume."
             )
 
     final_dataframe = combine(records)
@@ -1079,8 +1390,6 @@ def main() -> None:
             "Tidak ada hasil yang dapat disimpan. Checkpoint lama tidak diubah."
         )
 
-    # Simpan checkpoint terakhir sebelum membuat/memperbarui file hasil akhir.
-    # Bila tidak ada pending, checkpoint tidak perlu ditulis ulang.
     if processed_count > 0 or args.fresh:
         save_excel(final_dataframe, CHECKPOINT_FILE)
 
@@ -1088,9 +1397,7 @@ def main() -> None:
         backup_existing_file(OUTPUT_FILE, "before_update")
     save_excel(final_dataframe, OUTPUT_FILE)
 
-    success_count = int(
-        (final_dataframe["generation_status"] == "success").sum()
-    )
+    success_count = int((final_dataframe["generation_status"] == "success").sum())
     failed_count = len(final_dataframe) - success_count
     reused_count = int(
         final_dataframe.get("resume_reused", pd.Series(dtype=bool))
@@ -1098,19 +1405,33 @@ def main() -> None:
         .astype(bool)
         .sum()
     )
+    llm_mask = final_dataframe.get(
+        "llm_called", pd.Series([False] * len(final_dataframe))
+    ).fillna(False).astype(bool)
+    response_times = pd.to_numeric(
+        final_dataframe.get(
+            "response_time_seconds", pd.Series([0.0] * len(final_dataframe))
+        ),
+        errors="coerce",
+    )
+    mean_response_time = (
+        float(response_times[llm_mask].mean()) if llm_mask.any() else 0.0
+    )
 
     print("\n" + "=" * 76)
     print("RINGKASAN GENERASI DATASET")
     print("=" * 76)
-    print(f"Total baris hasil       : {len(final_dataframe)}")
-    print(f"Jawaban sukses          : {success_count}")
-    print(f"Jawaban gagal/pending   : {failed_count}")
-    print(f"Jawaban dipakai checkpoint: {reused_count}")
-    print(f"Baris diproses sesi ini : {processed_count}")
-    print(f"LLM request sesi ini    : {llm_requests}")
-    print(f"Pipeline signature     : {signature}")
-    print(f"Checkpoint             : {CHECKPOINT_FILE}")
-    print(f"File hasil              : {OUTPUT_FILE}")
+    print(f"Total pertanyaan            : {len(final_dataframe)}")
+    print(f"Jawaban sukses              : {success_count}")
+    print(f"Jawaban gagal/pending       : {failed_count}")
+    print(f"Jawaban dipakai checkpoint : {reused_count}")
+    print(f"Baris diproses sesi ini     : {processed_count}")
+    print(f"Request LLM sesi ini        : {llm_requests}")
+    print(f"Baris yang memanggil LLM    : {int(llm_mask.sum())}")
+    print(f"Rata-rata response time LLM : {mean_response_time:.3f} detik")
+    print(f"Pipeline signature          : {signature}")
+    print(f"Checkpoint                  : {CHECKPOINT_FILE}")
+    print(f"File hasil                  : {OUTPUT_FILE}")
 
     if failed_count or stopped_early or interrupted:
         print(
@@ -1120,8 +1441,7 @@ def main() -> None:
     else:
         print("[SELESAI] Semua pertanyaan memiliki jawaban sukses.")
 
-    print("Langkah berikut: jalankan evaluate_generation_ragas.py")
-
+    print("Langkah berikut: gunakan workbook hasil sebagai input evaluasi RAGAS.")
 
 if __name__ == "__main__":
     main()
