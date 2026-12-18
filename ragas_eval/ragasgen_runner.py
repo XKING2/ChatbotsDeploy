@@ -638,128 +638,285 @@ def take_batch(pending: deque, limit: int) -> list[dict]:
     return batch
 
 
-def main() -> None:
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Evaluate generated answers with claim-based Faithfulness, "
+            "Claim Relevance, and Abstention."
+        )
+    )
+    parser.add_argument(
+        "--input", type=Path, default=INPUT_FILE,
+        help="Workbook hasil generate_dataset.py.",
+    )
+    parser.add_argument(
+        "--output", type=Path, default=OUTPUT_FILE,
+        help="Workbook hasil evaluasi.",
+    )
+    parser.add_argument(
+        "--sheet", default=SHEET_NAME,
+        help="Nama sheet input; default: Dataset Generation.",
+    )
+    parser.add_argument(
+        "--limit", type=int, default=None,
+        help="Batasi jumlah baris valid untuk uji awal.",
+    )
+    parser.add_argument(
+        "--batch-size", type=int, default=BATCH_SIZE,
+        help="Jumlah jawaban per request juri (1-10).",
+    )
+    parser.add_argument(
+        "--validate-only", action="store_true",
+        help="Validasi workbook tanpa memanggil LLM juri.",
+    )
+    parser.add_argument(
+        "--fresh", action="store_true",
+        help="Abaikan hasil evaluasi lama dan nilai ulang seluruh baris.",
+    )
+    return parser.parse_args()
+
+
+def main() -> int:
+    global OUTPUT_FILE
+
+    args = parse_args()
+    OUTPUT_FILE = args.output.expanduser().resolve()
+
+    if args.limit is not None and args.limit < 1:
+        raise ValueError("--limit harus berupa bilangan positif.")
+    if not 1 <= args.batch_size <= 10:
+        raise ValueError("--batch-size harus antara 1 dan 10.")
+    if MAX_PROMPT_TOKENS <= 0 or OUTPUT_TOKEN_RESERVE < 0:
+        raise ValueError("Batas token prompt/reserve tidak valid.")
+
+    print("=" * 76)
+    print(
+        "GENERATION EVALUATION | CLAIM-BASED FAITHFULNESS, "
+        "CLAIM RELEVANCE & ABSTENTION"
+    )
+    print("=" * 76)
+    print(f"Input              : {args.input.expanduser().resolve()}")
+    print(f"Sheet              : {args.sheet}")
+    print(f"Output             : {OUTPUT_FILE}")
+    print(f"Batch size         : {args.batch_size}")
+    print(f"Max prompt tokens  : {MAX_PROMPT_TOKENS}")
+    print(f"Judge model        : {base.JUDGE_MODEL}")
+
+    data, invalid = load_generation_dataset(args.input, args.sheet)
+    if args.limit is not None:
+        data = data.head(args.limit).copy().reset_index(drop=True)
+        print(f"[LIMIT] Evaluasi dibatasi menjadi {len(data)} baris valid.")
+
+    if args.validate_only:
+        print("\n[VALIDASI BERHASIL] Workbook sesuai skema dan siap dievaluasi.")
+        return 0
+
     if not base.JUDGE_MODEL:
         raise ValueError("RAGAS_JUDGE_MODEL tidak boleh kosong.")
     if not base.JUDGE_KEY_ENVS:
-        raise ValueError("RAGAS_JUDGE_KEY_ENVS tidak berisi nama environment variable.")
-    if not 1 <= BATCH_SIZE <= 10:
-        raise ValueError("RAGAS_GENERATION_BATCH_SIZE harus antara 1 dan 10.")
-    plural = {x.strip() for x in os.getenv("RAGAS_JUDGE_MODELS", "").split(",") if x.strip()}
+        raise ValueError(
+            "RAGAS_JUDGE_KEY_ENVS tidak berisi nama environment variable."
+        )
+
+    plural = {
+        value.strip()
+        for value in os.getenv("RAGAS_JUDGE_MODELS", "").split(",")
+        if value.strip()
+    }
     if len(plural) > 1:
-        raise ValueError("Beberapa RAGAS_JUDGE_MODELS ditemukan. Pakai satu RAGAS_JUDGE_MODEL saja.")
+        raise ValueError(
+            "Beberapa RAGAS_JUDGE_MODELS ditemukan. "
+            "Pakai satu RAGAS_JUDGE_MODEL tetap."
+        )
 
-    print("=" * 76)
-    print("RAGAS-STYLE GENERATION EVALUATION | FAITHFULNESS & ANSWER RELEVANCE")
-    print("=" * 76)
-    print(f"Input              : {INPUT_FILE}")
-    print(f"Output             : {OUTPUT_FILE}")
-    print(f"Judge model        : {base.JUDGE_MODEL} (tetap untuk seluruh run)")
-    print(f"Batch size         : {BATCH_SIZE}")
-    print(f"API key envs       : {', '.join(base.JUDGE_KEY_ENVS)}")
-
-    data, invalid = load_generation_dataset(INPUT_FILE)
     state = base.RateState(base.STATE_FILE)
     evaluators = base.build_evaluators(state)
     if not evaluators:
-        raise EnvironmentError("Tidak ada API key aktif dari RAGAS_JUDGE_KEY_ENVS.")
+        raise EnvironmentError(
+            "Tidak ada API key aktif dari RAGAS_JUDGE_KEY_ENVS. "
+            "Periksa .env dan pastikan minimal satu key tersedia."
+        )
     print("Status API keys:")
-    for ev in evaluators:
-        print(f"  {ev.key_env} [{ev.fingerprint}] -> {ev.status_text()}")
+    for evaluator in evaluators:
+        print(
+            f"  {evaluator.key_env} [{evaluator.fingerprint}] "
+            f"-> {evaluator.status_text()}"
+        )
 
-    previous = load_previous(data)
+    previous = load_previous(data, fresh=args.fresh)
     done = set(previous["row_id"]) if not previous.empty else set()
-    pending = deque(r for r in data.to_dict("records") if r["row_id"] not in done)
+    pending = deque(
+        row for row in data.to_dict("records") if row["row_id"] not in done
+    )
     frames = [previous] if not previous.empty else []
     failed: dict[Any, dict] = {}
     invalid_retries: dict[Any, int] = {}
     request_failures: dict[Any, int] = {}
-    batch_limit, batch_no = BATCH_SIZE, 0
-    print(f"Sudah selesai: {len(done)} | Antrian: {len(pending)} "
-          f"| estimasi request minimal: {-(-len(pending) // BATCH_SIZE)}")
+    batch_limit, batch_no = args.batch_size, 0
+
+    print(
+        f"Sudah selesai: {len(done)} | Antrian: {len(pending)} "
+        f"| estimasi request minimal: {-(-len(pending) // args.batch_size)}"
+    )
 
     while pending:
         batch = take_batch(pending, batch_limit)
+        if not batch:
+            break
         prompt = build_judge_prompt(batch)
         tokens = base.estimate_tokens(prompt) + OUTPUT_TOKEN_RESERVE
+
         if tokens > MAX_PROMPT_TOKENS and len(batch) == 1:
             row = batch[0]
-            failed[row["row_id"]] = failed_row(row, "failed: prompt_too_large", batch_no)
+            failed[row["row_id"]] = failed_row(
+                row, "failed: prompt_too_large", batch_no
+            )
             checkpoint(frames, failed, invalid)
-            print(f"[GAGAL] {row['question_id']} prompt melebihi batas token konfigurasi.")
+            print(
+                f"[GAGAL] {row['question_id']} "
+                "prompt melebihi batas token konfigurasi."
+            )
             continue
 
-        ev, wait = base.choose_evaluator(evaluators, tokens, state)
-        if ev is None:
+        evaluator, wait = base.choose_evaluator(evaluators, tokens, state)
+        if evaluator is None:
             pending.extendleft(reversed(batch))
-            print("[STOP] Tidak ada API key dengan kuota/token yang cukup. Checkpoint disimpan.")
+            print(
+                "[STOP] Tidak ada API key dengan kuota/token yang cukup. "
+                "Checkpoint disimpan."
+            )
             break
         if wait > 0:
             print(f"Menunggu {wait:.1f}s sebelum request berikutnya.")
             base._sleep(wait)
 
         batch_no += 1
-        ids = ", ".join(str(r["question_id"]) for r in batch)
-        print(f"\n[BATCH {batch_no}] {len(batch)} item | model={base.JUDGE_MODEL} | key={ev.key_env} [{ev.fingerprint}]")
+        ids = ", ".join(str(row["question_id"]) for row in batch)
+        print(
+            f"\n[BATCH {batch_no}] {len(batch)} item "
+            f"| model={base.JUDGE_MODEL} "
+            f"| key={evaluator.key_env} [{evaluator.fingerprint}]"
+        )
         print(f"  Pertanyaan: {ids}")
 
         try:
-            raw = base.call_llm_with_retry(ev, prompt, tokens)
-            ev.errors = 0
+            raw = base.call_llm_with_retry(evaluator, prompt, tokens)
+            evaluator.errors = 0
         except Exception as error:
-            print(f"  Gagal: {base.handle_error(ev, error)} | {type(error).__name__}")
+            print(
+                f"  Gagal: {base.handle_error(evaluator, error)} "
+                f"| {type(error).__name__}"
+            )
+            if len(batch) > 1:
+                batch_limit = max(1, len(batch) // 2)
+                print(
+                    f"  [SPLIT] Ukuran batch berikutnya "
+                    f"diturunkan menjadi {batch_limit}."
+                )
             for row in batch:
-                rid = row["row_id"]
-                request_failures[rid] = request_failures.get(rid, 0) + 1
-                if request_failures[rid] >= MAX_REQUEST_FAILURES_PER_ROW:
-                    failed[rid] = failed_row(row, f"failed: request_error_after_{request_failures[rid]}_attempts", batch_no)
+                row_id = row["row_id"]
+                request_failures[row_id] = request_failures.get(row_id, 0) + 1
+                if request_failures[row_id] >= MAX_REQUEST_FAILURES_PER_ROW:
+                    failed[row_id] = failed_row(
+                        row,
+                        f"failed: request_error_after_{request_failures[row_id]}_attempts",
+                        batch_no,
+                    )
                 else:
                     pending.append(row)
             checkpoint(frames, failed, invalid)
             continue
 
-        parsed = parse_judge_response(raw, [len(r["retrieved_contexts"]) for r in batch])
+        parsed = parse_judge_response(
+            raw,
+            [len(row["retrieved_contexts"]) for row in batch],
+            [row.get("category_key", "") for row in batch],
+        )
         if len(parsed) < len(batch):
-            debug_path = OUTPUT_FILE.with_name("generation_raw_response_debug.txt")
+            debug_path = OUTPUT_FILE.with_name(
+                "generation_raw_response_debug.txt"
+            )
             debug_path.write_text(
-                f"model={base.JUDGE_MODEL}\nfinish_reason={base.LAST_CALL.get('finish_reason')}\n"
-                f"parsed={len(parsed)}/{len(batch)}\n\n{raw}", encoding="utf-8")
-            print(f"  Respons juri tidak lengkap ({len(parsed)}/{len(batch)}). Disimpan: {debug_path}")
+                f"model={base.JUDGE_MODEL}\n"
+                f"finish_reason={base.LAST_CALL.get('finish_reason')}\n"
+                f"parsed={len(parsed)}/{len(batch)}\n\n{raw}",
+                encoding="utf-8",
+            )
+            print(
+                f"  Respons juri tidak lengkap ({len(parsed)}/{len(batch)}). "
+                f"Disimpan: {debug_path}"
+            )
 
         ok_rows = []
+        missing_rows = []
         for local_id, row in enumerate(batch, start=1):
             if local_id in parsed:
                 ok_rows.append(result_row(row, parsed[local_id], batch_no))
                 failed.pop(row["row_id"], None)
                 continue
-            rid = row["row_id"]
-            invalid_retries[rid] = invalid_retries.get(rid, 0) + 1
-            if invalid_retries[rid] < MAX_INVALID_RESPONSE_RETRIES:
-                pending.append(row)
+
+            missing_rows.append(row)
+            row_id = row["row_id"]
+            invalid_retries[row_id] = invalid_retries.get(row_id, 0) + 1
+            if invalid_retries[row_id] >= MAX_INVALID_RESPONSE_RETRIES:
+                failed[row_id] = failed_row(
+                    row, "failed: invalid_or_incomplete_judge_json", batch_no
+                )
             else:
-                failed[rid] = failed_row(row, "failed: invalid_or_incomplete_judge_json", batch_no)
+                pending.append(row)
 
         if ok_rows:
             frames.append(pd.DataFrame(ok_rows))
-        if not parsed and len(batch) > 1:
-            # Perkecil hanya batch berikutnya; baris valid yang sudah tersimpan tetap aman.
-            batch_limit = max(1, len(batch) // 2)
-            print(f"  Batch size berikutnya diturunkan menjadi {batch_limit}.")
+
+        if len(missing_rows) >= 2:
+            batch_limit = max(1, min(batch_limit, len(missing_rows) // 2))
+            print(
+                f"  [SPLIT] Batch berikutnya untuk baris yang gagal: "
+                f"{batch_limit} item."
+            )
+
         checkpoint(frames, failed, invalid)
-        print(f"[SELESAI BATCH {batch_no}] berhasil {len(ok_rows)}/{len(batch)}")
+        print(
+            f"[SELESAI BATCH {batch_no}] "
+            f"berhasil {len(ok_rows)}/{len(batch)}"
+        )
 
     checkpoint(frames, failed, invalid)
-    final = pd.concat(frames, ignore_index=True).drop_duplicates("row_id", keep="last") if frames else pd.DataFrame()
+    final_pieces = list(frames)
+    if failed:
+        final_pieces.append(pd.DataFrame(list(failed.values())))
+    final = (
+        pd.concat(final_pieces, ignore_index=True)
+        .drop_duplicates("row_id", keep="last")
+        .sort_values("row_id")
+        .reset_index(drop=True)
+        if final_pieces else pd.DataFrame()
+    )
+
     print("\n" + "=" * 76 + "\nEVALUASI SELESAI / DIHENTIKAN\n" + "=" * 76)
     if not final.empty:
-        s = make_summary(final).iloc[0]
-        print(f"Faithfulness gabungan      : {s['faithfulness_persen']:.2f}% (per klaim {s['faithfulness_per_klaim_persen']:.2f}%)")
-        print(f"Answer Relevance gabungan  : {s['answer_relevance_persen']:.2f}% (per klaim {s['answer_relevance_per_klaim_persen']:.2f}%)")
-        print(f"Jawaban tanpa klaim (tidak masuk rata-rata): {int(s['data_tanpa_klaim'])}")
-    print(f"Output  : {OUTPUT_FILE}")
-    print(f"State   : {base.STATE_FILE}")
-    print(f"Berhasil: {len(final)} | Gagal: {len(failed)} | Tersisa: {len(pending)}")
+        success = final[final["status"].eq("success")]
+        summary = make_summary(final).iloc[0]
+        for label, key in (
+            ("Faithfulness makro", "faithfulness_makro_persen"),
+            ("Claim Relevance makro", "claim_relevance_makro_persen"),
+            ("Abstention Accuracy", "abstention_accuracy_persen"),
+        ):
+            value = summary[key]
+            shown = f"{value:.2f}%" if pd.notna(value) else "N/A"
+            print(f"{label:<28}: {shown}")
+        print(f"Jawaban tanpa klaim         : {int(summary['data_tanpa_klaim'])}")
+        print(f"Baris berhasil dinilai      : {len(success)}")
 
+    failed_count = (
+        int(final["status"].astype(str).str.startswith("failed").sum())
+        if not final.empty else 0
+    )
+    print(f"Gagal dinilai                : {failed_count}")
+    print(f"Tersisa dalam antrian        : {len(pending)}")
+    print(f"Output                       : {OUTPUT_FILE}")
+    print(f"State                        : {base.STATE_FILE}")
+    return 0 if not pending and failed_count == 0 else 2
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
