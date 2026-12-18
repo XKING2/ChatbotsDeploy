@@ -1462,12 +1462,18 @@ def main() -> None:
                     status = clean(output.get("generation_status", ""))
                     marker = "OK" if status == "success" else "!!"
                     response_seconds = float(output.get("response_time_seconds", 0.0) or 0.0)
+                    batch_seconds = float(
+                        output.get("batch_request_response_time_seconds", 0.0) or 0.0
+                    )
+                    timing_method = output.get("response_time_method", "unknown")
                     print(
                         f"[{marker}] {output.get('question_id', ''):<8} | "
                         f"{output.get('category_key', ''):<3} | "
                         f"{output.get('context_count', 0):>2} context | "
                         f"retrieval={output.get('retrieval_status', ''):<18} | "
-                        f"response={response_seconds:.3f}s | {status[:48]}"
+                        f"item={response_seconds:.3f}s | "
+                        f"batch={batch_seconds:.3f}s | "
+                        f"{timing_method} | {status[:35]}"
                     )
 
                 # Commit per outer batch agar proses dapat di-resume.
