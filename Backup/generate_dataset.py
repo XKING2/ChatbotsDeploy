@@ -610,12 +610,15 @@ def parse_answers(response_text: str, expected_count: int) -> dict[int, str]:
 
 
 def group_by_size(items: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """Pecah batch jika ukuran prompt gabungan melewati batas aman."""
     groups: list[list[dict[str, Any]]] = []
     current: list[dict[str, Any]] = []
     current_size = 0
 
     for item in items:
-        item_size = len(item.get("context", "")) + len(item.get("question", ""))
+        item_size = len(item.get("prompt", "")) or (
+            len(item.get("context", "")) + len(item.get("question", ""))
+        )
         if current and current_size + item_size > MAX_BATCH_CHARS:
             groups.append(current)
             current = []
@@ -629,22 +632,47 @@ def group_by_size(items: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
 
     return groups
 
-
 # ============================================================
 # GENERASI LLM DENGAN RETRY DAN SPLIT BATCH
 # ============================================================
 
 
-def _record_call(prompt: str, call, wait, stats: dict[str, Any]) -> str:
+def _record_call(
+    prompt: str,
+    call,
+    wait,
+    stats: dict[str, Any],
+    item_keys: list[int],
+) -> tuple[str, float]:
+    """Kirim satu request dan catat latency aktual untuk semua item dalam request."""
+    wait_started = time.perf_counter()
     wait()
-    started = time.perf_counter()
-    try:
-        return call(prompt)
-    finally:
-        stats["requests"] += 1
-        stats["seconds"] += time.perf_counter() - started
-        stats["prompt_chars"] += len(prompt)
+    wait_seconds = time.perf_counter() - wait_started
+    request_started = time.perf_counter()
 
+    try:
+        response = call(prompt)
+        return response, time.perf_counter() - request_started
+    finally:
+        elapsed = time.perf_counter() - request_started
+        stats["requests"] += 1
+        stats["seconds"] += elapsed
+        stats["prompt_chars"] += len(prompt)
+        stats["last_request_seconds"] = elapsed
+
+        item_metrics = stats.setdefault("item_metrics", {})
+        for key in item_keys:
+            metric = item_metrics.setdefault(
+                key,
+                {
+                    "request_attempts": 0,
+                    "attempt_seconds_total": 0.0,
+                    "rate_limiter_wait_seconds": 0.0,
+                },
+            )
+            metric["request_attempts"] += 1
+            metric["attempt_seconds_total"] += elapsed
+            metric["rate_limiter_wait_seconds"] += wait_seconds
 
 def _split_for_retry(items: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
     if len(items) <= 1:
@@ -663,8 +691,14 @@ def solve_items(
     if len(items) == 1:
         item = items[0]
         try:
-            answer = clean(_record_call(item["prompt"], call, wait, stats))
+            response_text, response_seconds = _record_call(
+                item["prompt"], call, wait, stats, [item["key"]]
+            )
+            answer = clean(response_text)
             if answer:
+                stats.setdefault("successful_response_seconds", {})[item["key"]] = response_seconds
+                stats.setdefault("successful_response_mode", {})[item["key"]] = "single_prompt"
+                stats.setdefault("successful_response_batch_size", {})[item["key"]] = 1
                 return {item["key"]: (answer, "single_prompt")}
             return {item["key"]: (None, "jawaban kosong")}
         except Exception as exc:
@@ -673,7 +707,9 @@ def solve_items(
 
     prompt = build_batch_prompt(items, parts)
     try:
-        response_text = _record_call(prompt, call, wait, stats)
+        response_text, response_seconds = _record_call(
+            prompt, call, wait, stats, [item["key"] for item in items]
+        )
     except Exception as exc:
         print(
             f"    [batch] API gagal untuk {len(items)} item "
@@ -685,12 +721,19 @@ def solve_items(
         return result
 
     parsed = parse_answers(response_text, len(items))
-    result = {
-        items[index - 1]["key"]: (answer, "batch")
-        for index, answer in parsed.items()
-    }
-    missing = [item for index, item in enumerate(items, 1) if index not in parsed]
+    result: dict[int, tuple[str | None, str]] = {}
+    successful_seconds = stats.setdefault("successful_response_seconds", {})
+    successful_modes = stats.setdefault("successful_response_mode", {})
+    successful_sizes = stats.setdefault("successful_response_batch_size", {})
 
+    for index, answer in parsed.items():
+        item_key = items[index - 1]["key"]
+        result[item_key] = (answer, "batch")
+        successful_seconds[item_key] = response_seconds
+        successful_modes[item_key] = "batch"
+        successful_sizes[item_key] = len(items)
+
+    missing = [item for index, item in enumerate(items, 1) if index not in parsed]
     if not missing:
         return result
 
@@ -710,7 +753,6 @@ def solve_items(
 
     return result
 
-
 # ============================================================
 # RETRIEVAL PER BARIS DAN PERSIAPAN JAWABAN
 # ============================================================
@@ -724,7 +766,11 @@ def fit_contexts(contexts: list[str]) -> tuple[list[str], int]:
     return kept, len(contexts) - len(kept)
 
 
-def prepare_row(chatbot, row: pd.Series, signature: str) -> tuple[dict[str, Any], dict[str, Any] | None]:
+def prepare_row(
+    chatbot,
+    row: pd.Series,
+    signature: str,
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Jalankan retrieval satu pertanyaan dan siapkan item untuk LLM bila diperlukan."""
     base = {
         "row_id": int(row["row_id"]),
@@ -733,6 +779,17 @@ def prepare_row(chatbot, row: pd.Series, signature: str) -> tuple[dict[str, Any]
         "topic": clean(row["topic"]),
         "question": clean(row["question"]),
         "reference": clean(row.get("reference", "")),
+        "category": clean(row.get("category", "")),
+        "category_key": clean(row.get("category_key", "")),
+        "reference_contexts": clean(row.get("reference_contexts", "")),
+        "heading_source": clean(row.get("heading_source", "")),
+        "subheading_source": clean(row.get("subheading_source", "")),
+        "source_pages": clean(row.get("source_pages", "")),
+        "expected_retrieval": clean(row.get("expected_retrieval", "")),
+        "expected_llm_call": clean(row.get("expected_llm_call", "")),
+        "expected_behavior": clean(row.get("expected_behavior", "")),
+        "evaluation_notes": clean(row.get("evaluation_notes", "")),
+        "input_file": clean(row.get("input_file", "")),
         "pipeline_signature": signature,
         "current_pipeline_signature": signature,
         "generation_mode": GENERATION_MODE,
@@ -746,6 +803,7 @@ def prepare_row(chatbot, row: pd.Series, signature: str) -> tuple[dict[str, Any]
         # Setiap pertanyaan berdiri sendiri, tanpa riwayat percakapan.
         reply = chatbot.ask(base["question"], evaluation=True)
     except Exception as exc:
+        retrieval_seconds = time.perf_counter() - started
         return (
             {
                 **base,
@@ -756,14 +814,28 @@ def prepare_row(chatbot, row: pd.Series, signature: str) -> tuple[dict[str, Any]
                 "found": False,
                 "retrieval_status": "exception",
                 "context_count": 0,
-                "seconds_total": round(time.perf_counter() - started, 2),
+                "contexts_dropped_for_excel": 0,
+                "prompt_chars": 0,
+                "seconds_retrieval": round(retrieval_seconds, 3),
+                "seconds_total": round(retrieval_seconds, 3),
                 "seconds_llm": 0.0,
+                "response_time_seconds": 0.0,
+                "llm_request_attempts": 0,
+                "llm_attempt_seconds_total": 0.0,
+                "rate_limiter_wait_seconds": 0.0,
+                "llm_response_mode": "not_called",
+                "llm_response_batch_size": 0,
             },
             None,
         )
 
+    retrieval_seconds = time.perf_counter() - started
     contexts, dropped = fit_contexts(
-        [clean(context) for context in (reply.get("evaluation_contexts") or []) if clean(context)]
+        [
+            clean(context)
+            for context in (reply.get("evaluation_contexts") or [])
+            if clean(context)
+        ]
     )
     analysis = reply.get("analysis") or {}
     score = reply.get("semantic_score") or {}
@@ -775,7 +847,11 @@ def prepare_row(chatbot, row: pd.Series, signature: str) -> tuple[dict[str, Any]
         **base,
         "retrieved_contexts": json.dumps(contexts, ensure_ascii=False),
         "response": answer,
-        "generation_status": "pending" if needs_llm else ("success" if answer else "error: jawaban kosong"),
+        "generation_status": (
+            "pending"
+            if needs_llm
+            else ("success" if answer else "error: jawaban kosong")
+        ),
         "llm_called": needs_llm,
         "found": bool(reply.get("found")),
         "retrieval_status": reply.get("status"),
@@ -788,15 +864,22 @@ def prepare_row(chatbot, row: pd.Series, signature: str) -> tuple[dict[str, Any]
         "heading_score": score.get("heading"),
         "subheading_score": score.get("subheading"),
         "prompt_chars": len(prompt),
-        "seconds_total": round(time.perf_counter() - started, 2),
+        "seconds_retrieval": round(retrieval_seconds, 3),
+        "seconds_total": round(retrieval_seconds, 3),
         "seconds_llm": 0.0,
+        "response_time_seconds": 0.0,
+        "llm_request_attempts": 0,
+        "llm_attempt_seconds_total": 0.0,
+        "rate_limiter_wait_seconds": 0.0,
+        "llm_response_mode": "pending" if needs_llm else "not_called",
+        "llm_response_batch_size": 0,
     }
 
     if not needs_llm:
         return output, None
 
     return output, {
-        "key": None,  # diisi saat answer_batch
+        "key": None,
         "question_id": base["question_id"],
         "language": base["language"],
         "question": reply.get("question") or base["question"],
@@ -806,13 +889,20 @@ def prepare_row(chatbot, row: pd.Series, signature: str) -> tuple[dict[str, Any]
 
 
 def answer_batch(entries, parts, call, wait) -> None:
-    """Isi response dan generation_status untuk daftar (baris_output, item_prompt)."""
+    """Isi jawaban serta catat latency request aktual untuk setiap item."""
     items = [
         {**item, "key": key}
         for key, (_output, item) in enumerate(entries)
     ]
-
-    stats = {"requests": 0, "seconds": 0.0, "prompt_chars": 0}
+    stats: dict[str, Any] = {
+        "requests": 0,
+        "seconds": 0.0,
+        "prompt_chars": 0,
+        "item_metrics": {},
+        "successful_response_seconds": {},
+        "successful_response_mode": {},
+        "successful_response_batch_size": {},
+    }
     answers: dict[int, tuple[str | None, str]] = {}
     error_text = ""
 
@@ -823,13 +913,35 @@ def answer_batch(entries, parts, call, wait) -> None:
         error_text = f"error: {type(exc).__name__}: {exc}"[:300]
         print(f"    [batch] GAGAL: {error_text}")
 
-    per_item_seconds = round(stats["seconds"] / max(len(entries), 1), 2)
-
     for key, (output, _item) in enumerate(entries):
         answer, note = answers.get(key, (None, ""))
-        output["seconds_llm"] = per_item_seconds
-        output["llm_requests_in_batch"] = stats["requests"]
-        output["batch_prompt_chars"] = stats["prompt_chars"]
+        metric = stats["item_metrics"].get(key, {})
+        response_seconds = float(
+            stats["successful_response_seconds"].get(key, 0.0) or 0.0
+        )
+
+        output["seconds_llm"] = round(response_seconds, 3)
+        output["response_time_seconds"] = round(response_seconds, 3)
+        output["llm_attempt_seconds_total"] = round(
+            float(metric.get("attempt_seconds_total", 0.0) or 0.0), 3
+        )
+        output["llm_request_attempts"] = int(metric.get("request_attempts", 0) or 0)
+        output["rate_limiter_wait_seconds"] = round(
+            float(metric.get("rate_limiter_wait_seconds", 0.0) or 0.0), 3
+        )
+        output["llm_response_mode"] = stats["successful_response_mode"].get(
+            key, "failed_or_missing"
+        )
+        output["llm_response_batch_size"] = int(
+            stats["successful_response_batch_size"].get(key, 0) or 0
+        )
+        output["llm_requests_in_batch"] = int(stats["requests"])
+        output["batch_prompt_chars"] = int(stats["prompt_chars"])
+        output["seconds_total"] = round(
+            float(output.get("seconds_retrieval", 0.0) or 0.0)
+            + response_seconds,
+            3,
+        )
 
         if answer:
             output["response"] = answer[:EXCEL_CELL_LIMIT]
@@ -839,7 +951,6 @@ def answer_batch(entries, parts, call, wait) -> None:
             output["generation_status"] = error_text or (
                 f"error: {note or 'jawaban tidak ditemukan dalam respons batch'}"
             )
-
 
 # ============================================================
 # OUTPUT EXCEL DAN PENGGABUNGAN CHECKPOINT
