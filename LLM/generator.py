@@ -300,6 +300,9 @@ def _try_model(model, prompt, on_chunk=None):
                     streamed_parts = []
                     usage = None
                     response = None
+                    # Sinyal None mereset pengukuran jika SDK harus retry stream
+                    # di dalam _try_model (misalnya transient error di tengah stream).
+                    on_chunk(None)
                     stream = CLIENTS[key_name].models.generate_content_stream(
                         model=model, contents=prompt, config=config
                     )
