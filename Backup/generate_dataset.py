@@ -1144,6 +1144,7 @@ def combine(records: list[dict[str, Any]]) -> pd.DataFrame:
 
 
 def main() -> None:
+    global OUTPUT_FILE, CHECKPOINT_FILE, GENERATION_MODE
     parser = argparse.ArgumentParser(
         description=(
             "Generate jawaban RAGAS dari dataset K1/K2/K3. "
@@ -1203,7 +1204,6 @@ def main() -> None:
     if args.limit is not None and args.limit < 1:
         raise ValueError("--limit harus lebih besar dari 0.")
 
-    global OUTPUT_FILE, CHECKPOINT_FILE, GENERATION_MODE
     OUTPUT_FILE = args.output_file
     CHECKPOINT_FILE = args.checkpoint_file
     GENERATION_MODE = f"{GENERATION_PROMPT_VERSION}-n{args.batch_size}"
