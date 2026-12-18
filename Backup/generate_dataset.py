@@ -651,8 +651,8 @@ def _record_call(
     wait,
     stats: dict[str, Any],
     item_keys: list[int],
-) -> tuple[str, float, dict[int, float]]:
-    """Kirim satu request; ambil completion latency masing-masing item dari stream."""
+) -> tuple[str, float, dict[int, float], float]:
+    """Kirim satu request; catat completion latency item dan durasi request sukses."""
     wait_started = time.perf_counter()
     wait()
     wait_seconds = time.perf_counter() - wait_started
@@ -660,17 +660,27 @@ def _record_call(
 
     try:
         payload = call(prompt, item_keys)
-        if isinstance(payload, tuple) and len(payload) == 2:
+        item_completion_seconds: dict[int, float] = {}
+        successful_request_seconds: float | None = None
+
+        if isinstance(payload, tuple) and len(payload) == 3:
+            response_text, item_completion_seconds, successful_request_seconds = payload
+        elif isinstance(payload, tuple) and len(payload) == 2:
             response_text, item_completion_seconds = payload
         else:
-            response_text, item_completion_seconds = payload, {}
+            response_text = payload
 
         elapsed = time.perf_counter() - request_started
         normalized_times = {
             int(key): max(0.0, float(value))
             for key, value in (item_completion_seconds or {}).items()
         }
-        return str(response_text or ""), elapsed, normalized_times
+        request_seconds = (
+            max(0.0, float(successful_request_seconds))
+            if successful_request_seconds is not None
+            else elapsed
+        )
+        return str(response_text or ""), elapsed, normalized_times, request_seconds
     finally:
         elapsed = time.perf_counter() - request_started
         stats["requests"] += 1
@@ -709,13 +719,11 @@ def solve_items(
     if len(items) == 1:
         item = items[0]
         try:
-            response_text, request_seconds, item_times = _record_call(
+            response_text, attempt_seconds, item_times, request_seconds = _record_call(
                 item["prompt"], call, wait, stats, [item["key"]]
             )
             answer = clean(response_text)
             if answer:
-                # Single-item fallback tidak memakai END marker; completion terjadi
-                # saat stream request selesai, sehingga waktunya sama dengan request.
                 item_seconds = item_times.get(item["key"], request_seconds)
                 stats.setdefault("successful_response_seconds", {})[item["key"]] = item_seconds
                 stats.setdefault("successful_batch_request_seconds", {})[item["key"]] = request_seconds
@@ -732,7 +740,7 @@ def solve_items(
 
     prompt = build_batch_prompt(items, parts)
     try:
-        response_text, request_seconds, item_times = _record_call(
+        response_text, attempt_seconds, item_times, request_seconds = _record_call(
             prompt,
             call,
             wait,
@@ -762,8 +770,6 @@ def solve_items(
         result[item_key] = (answer, "batch")
         item_seconds = item_times.get(item_key)
         if item_seconds is None:
-            # Jika penanda akhir tidak ditemukan di stream, jangan mengarang waktu
-            # per-item: tandai fallback dan gunakan waktu request utuh.
             item_seconds = request_seconds
             timing_method = "batch_request_fallback"
         else:
