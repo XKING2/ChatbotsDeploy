@@ -1001,9 +1001,13 @@ def save_excel(dataframe: pd.DataFrame, path: Path) -> None:
     dataframe["llm_called"] = dataframe["llm_called"].fillna(False).astype(bool)
 
     summary_source = dataframe.copy()
+    successful_llm_rows = (
+        summary_source["llm_called"]
+        & summary_source["generation_status"].eq("success")
+    )
     summary_source["_response_time_for_summary"] = pd.to_numeric(
         summary_source["response_time_seconds"], errors="coerce"
-    ).where(summary_source["llm_called"])
+    ).where(successful_llm_rows)
     summary_source["_retrieval_time_for_summary"] = pd.to_numeric(
         summary_source["seconds_retrieval"], errors="coerce"
     )
