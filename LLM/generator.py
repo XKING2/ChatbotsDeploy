@@ -257,7 +257,7 @@ def _mark(name, model, seconds):
         _cooldown[(name, model)] = time.time() + max(0.0, float(seconds))
 
 
-def _try_model(model, prompt):
+def _try_model(model, prompt, on_chunk=None):
     """Try a key; rotate further only for key-auth errors, not shared 503/429."""
     config = _make_config(model)
     thinking = True
@@ -288,14 +288,38 @@ def _try_model(model, prompt):
                     f"Menghubungi layanan AI (percobaan {attempt} dari {max_attempts})."
                 )
                 started = time.perf_counter()
-                response = CLIENTS[key_name].models.generate_content(
-                    model=model, contents=prompt, config=config
-                )
-                answer = getattr(response, "text", None)
+                if on_chunk is None:
+                    response = CLIENTS[key_name].models.generate_content(
+                        model=model, contents=prompt, config=config
+                    )
+                    answer = getattr(response, "text", None)
+                    usage = getattr(response, "usage_metadata", None)
+                else:
+                    # Jalur streaming untuk evaluasi batch: potongan teks diteruskan
+                    # ke callback saat diterima agar waktu selesai tiap item terukur.
+                    streamed_parts = []
+                    usage = None
+                    response = None
+                    # Sinyal None mereset pengukuran jika SDK harus retry stream
+                    # di dalam _try_model (misalnya transient error di tengah stream).
+                    on_chunk(None)
+                    stream = CLIENTS[key_name].models.generate_content_stream(
+                        model=model, contents=prompt, config=config
+                    )
+                    for chunk in stream:
+                        response = chunk
+                        chunk_text = getattr(chunk, "text", None)
+                        if isinstance(chunk_text, str) and chunk_text:
+                            streamed_parts.append(chunk_text)
+                            on_chunk(chunk_text)
+                        chunk_usage = getattr(chunk, "usage_metadata", None)
+                        if chunk_usage is not None:
+                            usage = chunk_usage
+                    answer = "".join(streamed_parts)
+
                 if not isinstance(answer, str) or not answer.strip():
                     raise RuntimeError("Gemini mengembalikan jawaban kosong")
                 elapsed = time.perf_counter() - started
-                usage = getattr(response, "usage_metadata", None)
                 terminal_note(f"Layanan AI selesai memproses permintaan dalam {elapsed:.2f} detik.")
                 terminal_detail("Model yang menghasilkan jawaban", model)
                 terminal_detail("Kredensial yang berhasil digunakan", key_name)
@@ -405,6 +429,40 @@ def generate_answer(prompt: str) -> str:
         if answer is not None:
             if index:
                 terminal_note(f"Jawaban berhasil dibuat menggunakan model {model}.")
+            return answer
+
+    raise LLMUnavailableError(
+        f"Model Gemini yang dikunci ({LLM_MODEL}) gagal atau tidak tersedia. "
+        "Perpindahan ke model lain dinonaktifkan. Periksa error Gemini di log di atas."
+    )
+
+
+def generate_answer_stream(
+    prompt: str,
+    on_chunk=None,
+) -> str:
+    """Generate jawaban melalui streaming, tetap memakai model/key policy yang sama.
+
+    on_chunk menerima delta teks sesegera mungkin setelah SDK menerimanya.
+    Fungsi generate_answer() non-streaming yang dipakai aplikasi tetap tidak berubah.
+    """
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise ValueError("Prompt kosong atau tidak valid")
+
+    if not KEYS:
+        terminal_detail("Kredensial API tersedia", 0)
+        terminal_note("Tidak ada GEMINI_API_KEY yang dapat digunakan.", level="error")
+        raise LLMUnavailableError(
+            "GEMINI_API_KEY belum dikonfigurasi. Tambahkan GEMINI_API_KEY "
+            "(dan opsional GEMINI_API_KEY_1 sampai _5) pada environment."
+        )
+
+    callback = on_chunk or (lambda _chunk: None)
+    for index, model in enumerate(MODEL_CHAIN):
+        answer = _try_model(model, prompt, on_chunk=callback)
+        if answer is not None:
+            if index:
+                terminal_note(f"Jawaban streaming berhasil dibuat menggunakan model {model}.")
             return answer
 
     raise LLMUnavailableError(

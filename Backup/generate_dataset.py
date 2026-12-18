@@ -47,7 +47,7 @@ MAX_FAILED_BATCHES = 2
 EXCEL_CELL_LIMIT = 32_000
 
 CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
-GENERATION_PROMPT_VERSION = "ragas-90-category-batch15-v1"
+GENERATION_PROMPT_VERSION = "ragas-90-category-batch15-stream-timing-v2"
 GENERATION_MODE = f"{GENERATION_PROMPT_VERSION}-n{BATCH_SIZE}"
 
 PENDING = "__PENDING_BATCH_ANSWER__"
@@ -56,6 +56,7 @@ ANSWER_RE = re.compile(
     r"<<<\s*ANSWER\s+(\d+)\s*>>>(.*?)<<<\s*END\s+\1\s*>>>",
     re.IGNORECASE | re.DOTALL,
 )
+END_MARKER_RE = re.compile(r"<<<\s*END\s+(\d+)\s*>>>", re.IGNORECASE)
 
 
 # ============================================================
@@ -84,6 +85,7 @@ def question_fingerprint(row: dict[str, Any] | pd.Series) -> str:
         "category_key": clean(row.get("category_key", "")),
         "question": clean(row.get("question", "")),
         "reference": clean(row.get("reference", "")),
+        "generation_mode": clean(row.get("generation_mode", GENERATION_MODE)),
     }
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
@@ -233,6 +235,7 @@ def load_questions(
             f"{duplicates.to_string(index=False)}"
         )
 
+    result["generation_mode"] = GENERATION_MODE
     result.insert(0, "row_id", range(1, len(result) + 1))
     counts = result.groupby("category_key")["question_id"].count().to_dict()
     print(f"[INPUT] Total pertanyaan: {len(result)} | Distribusi kategori: {counts}")
@@ -357,7 +360,11 @@ def plan_resume(
             else:
                 same_topic = True
 
-            if not (same_question and same_topic):
+            same_generation_mode = (
+                clean(candidate.get("generation_mode", ""))
+                == clean(source.get("generation_mode", GENERATION_MODE))
+            )
+            if not (same_question and same_topic and same_generation_mode):
                 continue
 
             old_signature = clean(candidate.get("pipeline_signature", ""))
@@ -466,7 +473,7 @@ class _NoWait:
 def install_batch_hooks(chatbot):
     """Tunda pemanggilan LLM saat retrieval, lalu kumpulkan prompt per batch."""
     import LLM.chatbot as chatbot_module
-    from LLM.generator import generate_answer as real_generate
+    from LLM.generator import generate_answer_stream as real_generate
 
     if not hasattr(chatbot_module, "generate_answer"):
         raise RuntimeError(
@@ -650,16 +657,36 @@ def _record_call(
     wait,
     stats: dict[str, Any],
     item_keys: list[int],
-) -> tuple[str, float]:
-    """Kirim satu request dan catat latency aktual untuk semua item dalam request."""
+) -> tuple[str, float, dict[int, float], float]:
+    """Kirim satu request; catat completion latency item dan durasi request sukses."""
     wait_started = time.perf_counter()
     wait()
     wait_seconds = time.perf_counter() - wait_started
     request_started = time.perf_counter()
 
     try:
-        response = call(prompt)
-        return response, time.perf_counter() - request_started
+        payload = call(prompt, item_keys)
+        item_completion_seconds: dict[int, float] = {}
+        successful_request_seconds: float | None = None
+
+        if isinstance(payload, tuple) and len(payload) == 3:
+            response_text, item_completion_seconds, successful_request_seconds = payload
+        elif isinstance(payload, tuple) and len(payload) == 2:
+            response_text, item_completion_seconds = payload
+        else:
+            response_text = payload
+
+        elapsed = time.perf_counter() - request_started
+        normalized_times = {
+            int(key): max(0.0, float(value))
+            for key, value in (item_completion_seconds or {}).items()
+        }
+        request_seconds = (
+            max(0.0, float(successful_request_seconds))
+            if successful_request_seconds is not None
+            else elapsed
+        )
+        return str(response_text or ""), elapsed, normalized_times, request_seconds
     finally:
         elapsed = time.perf_counter() - request_started
         stats["requests"] += 1
@@ -691,20 +718,25 @@ def _split_for_retry(items: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
 def solve_items(
     items: list[dict[str, Any]], parts, call, wait, stats: dict[str, Any]
 ) -> dict[int, tuple[str | None, str]]:
-    """Jawab batch; jika format/API gagal, pecah batch sampai level satu item."""
+    """Jawab batch; retry item yang hilang dengan batch lebih kecil."""
     if not items:
         return {}
 
     if len(items) == 1:
         item = items[0]
         try:
-            response_text, response_seconds = _record_call(
+            response_text, attempt_seconds, item_times, request_seconds = _record_call(
                 item["prompt"], call, wait, stats, [item["key"]]
             )
             answer = clean(response_text)
             if answer:
-                stats.setdefault("successful_response_seconds", {})[item["key"]] = response_seconds
+                item_seconds = item_times.get(item["key"], request_seconds)
+                stats.setdefault("successful_response_seconds", {})[item["key"]] = item_seconds
+                stats.setdefault("successful_batch_request_seconds", {})[item["key"]] = request_seconds
                 stats.setdefault("successful_response_mode", {})[item["key"]] = "single_prompt"
+                stats.setdefault("successful_response_timing_method", {})[item["key"]] = (
+                    "stream_end_marker" if item["key"] in item_times else "single_request_complete"
+                )
                 stats.setdefault("successful_response_batch_size", {})[item["key"]] = 1
                 return {item["key"]: (answer, "single_prompt")}
             return {item["key"]: (None, "jawaban kosong")}
@@ -714,8 +746,12 @@ def solve_items(
 
     prompt = build_batch_prompt(items, parts)
     try:
-        response_text, response_seconds = _record_call(
-            prompt, call, wait, stats, [item["key"] for item in items]
+        response_text, attempt_seconds, item_times, request_seconds = _record_call(
+            prompt,
+            call,
+            wait,
+            stats,
+            [item["key"] for item in items],
         )
     except Exception as exc:
         print(
@@ -730,14 +766,25 @@ def solve_items(
     parsed = parse_answers(response_text, len(items))
     result: dict[int, tuple[str | None, str]] = {}
     successful_seconds = stats.setdefault("successful_response_seconds", {})
+    successful_batch_seconds = stats.setdefault("successful_batch_request_seconds", {})
     successful_modes = stats.setdefault("successful_response_mode", {})
+    successful_timing = stats.setdefault("successful_response_timing_method", {})
     successful_sizes = stats.setdefault("successful_response_batch_size", {})
 
     for index, answer in parsed.items():
         item_key = items[index - 1]["key"]
         result[item_key] = (answer, "batch")
-        successful_seconds[item_key] = response_seconds
+        item_seconds = item_times.get(item_key)
+        if item_seconds is None:
+            item_seconds = request_seconds
+            timing_method = "batch_request_fallback"
+        else:
+            timing_method = "stream_end_marker"
+
+        successful_seconds[item_key] = item_seconds
+        successful_batch_seconds[item_key] = request_seconds
         successful_modes[item_key] = "batch"
+        successful_timing[item_key] = timing_method
         successful_sizes[item_key] = len(items)
 
     missing = [item for index, item in enumerate(items, 1) if index not in parsed]
@@ -827,6 +874,8 @@ def prepare_row(
                 "seconds_total": round(retrieval_seconds, 3),
                 "seconds_llm": 0.0,
                 "response_time_seconds": 0.0,
+                "batch_request_response_time_seconds": 0.0,
+                "response_time_method": "not_called",
                 "llm_request_attempts": 0,
                 "llm_attempt_seconds_total": 0.0,
                 "rate_limiter_wait_seconds": 0.0,
@@ -875,6 +924,8 @@ def prepare_row(
         "seconds_total": round(retrieval_seconds, 3),
         "seconds_llm": 0.0,
         "response_time_seconds": 0.0,
+        "batch_request_response_time_seconds": 0.0,
+        "response_time_method": "pending" if needs_llm else "not_called",
         "llm_request_attempts": 0,
         "llm_attempt_seconds_total": 0.0,
         "rate_limiter_wait_seconds": 0.0,
@@ -896,7 +947,7 @@ def prepare_row(
 
 
 def answer_batch(entries, parts, call, wait) -> None:
-    """Isi jawaban serta catat latency request aktual untuk setiap item."""
+    """Isi jawaban dan catat waktu selesai streaming untuk setiap pertanyaan."""
     items = [
         {**item, "key": key}
         for key, (_output, item) in enumerate(entries)
@@ -907,7 +958,9 @@ def answer_batch(entries, parts, call, wait) -> None:
         "prompt_chars": 0,
         "item_metrics": {},
         "successful_response_seconds": {},
+        "successful_batch_request_seconds": {},
         "successful_response_mode": {},
+        "successful_response_timing_method": {},
         "successful_response_batch_size": {},
     }
     answers: dict[int, tuple[str | None, str]] = {}
@@ -926,9 +979,16 @@ def answer_batch(entries, parts, call, wait) -> None:
         response_seconds = float(
             stats["successful_response_seconds"].get(key, 0.0) or 0.0
         )
+        batch_request_seconds = float(
+            stats["successful_batch_request_seconds"].get(key, 0.0) or 0.0
+        )
 
         output["seconds_llm"] = round(response_seconds, 3)
         output["response_time_seconds"] = round(response_seconds, 3)
+        output["batch_request_response_time_seconds"] = round(batch_request_seconds, 3)
+        output["response_time_method"] = stats["successful_response_timing_method"].get(
+            key, "no_successful_response"
+        )
         output["llm_attempt_seconds_total"] = round(
             float(metric.get("attempt_seconds_total", 0.0) or 0.0), 3
         )
@@ -944,9 +1004,7 @@ def answer_batch(entries, parts, call, wait) -> None:
         )
         output["llm_requests_in_batch"] = int(stats["requests"])
         output["batch_prompt_chars"] = int(stats["prompt_chars"])
-        # Durasi total mencakup retrieval, semua percobaan API, dan waktu antrean.
-        # Latency request yang menghasilkan jawaban tetap disimpan terpisah pada
-        # response_time_seconds / seconds_llm.
+        # Total per item: retrieval + semua attempt (termasuk retry) + waktu antre.
         output["seconds_total"] = round(
             float(output.get("seconds_retrieval", 0.0) or 0.0)
             + float(metric.get("attempt_seconds_total", 0.0) or 0.0)
@@ -962,6 +1020,7 @@ def answer_batch(entries, parts, call, wait) -> None:
             output["generation_status"] = error_text or (
                 f"error: {note or 'jawaban tidak ditemukan dalam respons batch'}"
             )
+
 
 # ============================================================
 # OUTPUT EXCEL DAN PENGGABUNGAN CHECKPOINT
@@ -988,6 +1047,8 @@ def save_excel(dataframe: pd.DataFrame, path: Path) -> None:
         "seconds_retrieval": 0.0,
         "seconds_llm": 0.0,
         "response_time_seconds": 0.0,
+        "batch_request_response_time_seconds": 0.0,
+        "response_time_method": "not_called",
         "llm_request_attempts": 0,
         "llm_attempt_seconds_total": 0.0,
         "rate_limiter_wait_seconds": 0.0,
@@ -1011,6 +1072,9 @@ def save_excel(dataframe: pd.DataFrame, path: Path) -> None:
     summary_source["_retrieval_time_for_summary"] = pd.to_numeric(
         summary_source["seconds_retrieval"], errors="coerce"
     )
+    summary_source["_batch_request_time_for_summary"] = pd.to_numeric(
+        summary_source["batch_request_response_time_seconds"], errors="coerce"
+    ).where(successful_llm_rows)
 
     group_columns = ["category_key"]
     if "category" in summary_source.columns:
@@ -1036,6 +1100,8 @@ def save_excel(dataframe: pd.DataFrame, path: Path) -> None:
             rata_rata_retrieval_detik=("_retrieval_time_for_summary", "mean"),
             rata_rata_response_time_detik=("_response_time_for_summary", "mean"),
             maksimum_response_time_detik=("_response_time_for_summary", "max"),
+            rata_rata_durasi_request_batch_detik=("_batch_request_time_for_summary", "mean"),
+            maksimum_durasi_request_batch_detik=("_batch_request_time_for_summary", "max"),
             rata_rata_request_attempts=("llm_request_attempts", "mean"),
         )
         .reset_index()
@@ -1052,6 +1118,11 @@ def save_excel(dataframe: pd.DataFrame, path: Path) -> None:
         ),
         "maksimum_response_time_detik": (
             float(response_values.max()) if not response_values.empty else None
+        ),
+        "rata_rata_durasi_request_batch_detik": (
+            float(summary_source["_batch_request_time_for_summary"].mean())
+            if summary_source["_batch_request_time_for_summary"].notna().any()
+            else None
         ),
     }])
 
@@ -1098,11 +1169,15 @@ def save_excel(dataframe: pd.DataFrame, path: Path) -> None:
                     "seconds_retrieval",
                     "seconds_llm",
                     "response_time_seconds",
+                    "batch_request_response_time_seconds",
+                    "seconds_total",
                     "llm_attempt_seconds_total",
                     "rate_limiter_wait_seconds",
                     "rata_rata_retrieval_detik",
                     "rata_rata_response_time_detik",
                     "maksimum_response_time_detik",
+                    "rata_rata_durasi_request_batch_detik",
+                    "maksimum_durasi_request_batch_detik",
                 }
                 for column_name in duration_columns:
                     column_index = header_positions.get(column_name)
@@ -1326,9 +1401,55 @@ def main() -> None:
                 if entries:
                     counter = {"n": 0}
 
-                    def counted_call(prompt, _call=call, _counter=counter):
+                    def counted_call(
+                        prompt,
+                        item_keys,
+                        _call=call,
+                        _counter=counter,
+                    ):
+                        """Kirim satu batch stream dan ukur waktu akhir tiap jawaban."""
                         _counter["n"] += 1
-                        return _call(prompt)
+                        stream_started = None
+                        stream_text = ""
+                        completion_times: dict[int, float] = {}
+                        completed_indexes: set[int] = set()
+
+                        def on_chunk(delta):
+                            nonlocal stream_started, stream_text
+                            if delta is None:
+                                # Dipanggil generator pada awal setiap attempt stream,
+                                # termasuk ketika Gemini melakukan retry internal.
+                                stream_started = time.perf_counter()
+                                stream_text = ""
+                                completion_times.clear()
+                                completed_indexes.clear()
+                                return
+
+                            if not isinstance(delta, str) or not delta:
+                                return
+                            if stream_started is None:
+                                stream_started = time.perf_counter()
+                            stream_text += delta
+                            elapsed = time.perf_counter() - stream_started
+
+                            # Marker N berarti jawaban item ke-N sudah selesai keluar
+                            # dari stream. Index ini dipetakan ke pertanyaan aslinya.
+                            for match in END_MARKER_RE.finditer(stream_text):
+                                item_number = int(match.group(1))
+                                if (
+                                    1 <= item_number <= len(item_keys)
+                                    and item_number not in completed_indexes
+                                ):
+                                    completed_indexes.add(item_number)
+                                    completion_times[item_keys[item_number - 1]] = elapsed
+
+                        response_text = _call(prompt, on_chunk=on_chunk)
+                        stream_seconds = (
+                            time.perf_counter() - stream_started
+                            if stream_started is not None
+                            else 0.0
+                        )
+                        return response_text, completion_times, stream_seconds
 
                     answer_batch(entries, parts, counted_call, limiter.wait)
                     llm_requests += counter["n"]
@@ -1341,12 +1462,18 @@ def main() -> None:
                     status = clean(output.get("generation_status", ""))
                     marker = "OK" if status == "success" else "!!"
                     response_seconds = float(output.get("response_time_seconds", 0.0) or 0.0)
+                    batch_seconds = float(
+                        output.get("batch_request_response_time_seconds", 0.0) or 0.0
+                    )
+                    timing_method = output.get("response_time_method", "unknown")
                     print(
                         f"[{marker}] {output.get('question_id', ''):<8} | "
                         f"{output.get('category_key', ''):<3} | "
                         f"{output.get('context_count', 0):>2} context | "
                         f"retrieval={output.get('retrieval_status', ''):<18} | "
-                        f"response={response_seconds:.3f}s | {status[:48]}"
+                        f"item={response_seconds:.3f}s | "
+                        f"batch={batch_seconds:.3f}s | "
+                        f"{timing_method} | {status[:35]}"
                     )
 
                 # Commit per outer batch agar proses dapat di-resume.
