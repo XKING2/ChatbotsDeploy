@@ -56,6 +56,7 @@ ANSWER_RE = re.compile(
     r"<<<\s*ANSWER\s+(\d+)\s*>>>(.*?)<<<\s*END\s+\1\s*>>>",
     re.IGNORECASE | re.DOTALL,
 )
+END_MARKER_RE = re.compile(r"<<<\s*END\s+(\d+)\s*>>>", re.IGNORECASE)
 
 
 # ============================================================
@@ -650,16 +651,26 @@ def _record_call(
     wait,
     stats: dict[str, Any],
     item_keys: list[int],
-) -> tuple[str, float]:
-    """Kirim satu request dan catat latency aktual untuk semua item dalam request."""
+) -> tuple[str, float, dict[int, float]]:
+    """Kirim satu request; ambil completion latency masing-masing item dari stream."""
     wait_started = time.perf_counter()
     wait()
     wait_seconds = time.perf_counter() - wait_started
     request_started = time.perf_counter()
 
     try:
-        response = call(prompt)
-        return response, time.perf_counter() - request_started
+        payload = call(prompt, item_keys)
+        if isinstance(payload, tuple) and len(payload) == 2:
+            response_text, item_completion_seconds = payload
+        else:
+            response_text, item_completion_seconds = payload, {}
+
+        elapsed = time.perf_counter() - request_started
+        normalized_times = {
+            int(key): max(0.0, float(value))
+            for key, value in (item_completion_seconds or {}).items()
+        }
+        return str(response_text or ""), elapsed, normalized_times
     finally:
         elapsed = time.perf_counter() - request_started
         stats["requests"] += 1
@@ -691,20 +702,27 @@ def _split_for_retry(items: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
 def solve_items(
     items: list[dict[str, Any]], parts, call, wait, stats: dict[str, Any]
 ) -> dict[int, tuple[str | None, str]]:
-    """Jawab batch; jika format/API gagal, pecah batch sampai level satu item."""
+    """Jawab batch; retry item yang hilang dengan batch lebih kecil."""
     if not items:
         return {}
 
     if len(items) == 1:
         item = items[0]
         try:
-            response_text, response_seconds = _record_call(
+            response_text, request_seconds, item_times = _record_call(
                 item["prompt"], call, wait, stats, [item["key"]]
             )
             answer = clean(response_text)
             if answer:
-                stats.setdefault("successful_response_seconds", {})[item["key"]] = response_seconds
+                # Single-item fallback tidak memakai END marker; completion terjadi
+                # saat stream request selesai, sehingga waktunya sama dengan request.
+                item_seconds = item_times.get(item["key"], request_seconds)
+                stats.setdefault("successful_response_seconds", {})[item["key"]] = item_seconds
+                stats.setdefault("successful_batch_request_seconds", {})[item["key"]] = request_seconds
                 stats.setdefault("successful_response_mode", {})[item["key"]] = "single_prompt"
+                stats.setdefault("successful_response_timing_method", {})[item["key"]] = (
+                    "stream_end_marker" if item["key"] in item_times else "single_request_complete"
+                )
                 stats.setdefault("successful_response_batch_size", {})[item["key"]] = 1
                 return {item["key"]: (answer, "single_prompt")}
             return {item["key"]: (None, "jawaban kosong")}
@@ -714,8 +732,12 @@ def solve_items(
 
     prompt = build_batch_prompt(items, parts)
     try:
-        response_text, response_seconds = _record_call(
-            prompt, call, wait, stats, [item["key"] for item in items]
+        response_text, request_seconds, item_times = _record_call(
+            prompt,
+            call,
+            wait,
+            stats,
+            [item["key"] for item in items],
         )
     except Exception as exc:
         print(
@@ -730,14 +752,27 @@ def solve_items(
     parsed = parse_answers(response_text, len(items))
     result: dict[int, tuple[str | None, str]] = {}
     successful_seconds = stats.setdefault("successful_response_seconds", {})
+    successful_batch_seconds = stats.setdefault("successful_batch_request_seconds", {})
     successful_modes = stats.setdefault("successful_response_mode", {})
+    successful_timing = stats.setdefault("successful_response_timing_method", {})
     successful_sizes = stats.setdefault("successful_response_batch_size", {})
 
     for index, answer in parsed.items():
         item_key = items[index - 1]["key"]
         result[item_key] = (answer, "batch")
-        successful_seconds[item_key] = response_seconds
+        item_seconds = item_times.get(item_key)
+        if item_seconds is None:
+            # Jika penanda akhir tidak ditemukan di stream, jangan mengarang waktu
+            # per-item: tandai fallback dan gunakan waktu request utuh.
+            item_seconds = request_seconds
+            timing_method = "batch_request_fallback"
+        else:
+            timing_method = "stream_end_marker"
+
+        successful_seconds[item_key] = item_seconds
+        successful_batch_seconds[item_key] = request_seconds
         successful_modes[item_key] = "batch"
+        successful_timing[item_key] = timing_method
         successful_sizes[item_key] = len(items)
 
     missing = [item for index, item in enumerate(items, 1) if index not in parsed]
