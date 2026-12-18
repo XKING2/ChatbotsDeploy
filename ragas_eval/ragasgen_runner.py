@@ -1,20 +1,22 @@
 """
-Evaluasi Generasi Chatbot Imigrasi - Faithfulness & Answer Relevance.
-LLM-as-a-judge: SATU model juri tetap (sama dengan ragas_runner), banyak pertanyaan per prompt.
+Evaluasi Generasi Chatbot Imigrasi: Claim-based Faithfulness, Claim Relevance,
+dan Abstention Accuracy dengan custom multilingual LLM-as-a-Judge.
+
+Runner ini menggunakan satu model juri tetap; hanya API key yang boleh dirotasi.
+Metrik Claim Relevance di sini adalah metrik klaim kustom, bukan metrik bawaan
+RAGAS AnswerRelevancy. Kode juga menilai apakah chatbot menjawab atau melakukan
+abstention secara tepat berdasarkan bukti retrieval dan kategori dataset.
 
 Jalankan:
+    python -m ragas_eval.ragasgen_runner --validate-only
+    python -m ragas_eval.ragasgen_runner --limit 6
     python -m ragas_eval.ragasgen_runner
 
-Cara kerja:
-- Model juri = base.JUDGE_MODEL (diatur lewat RAGAS_JUDGE_MODEL di .env), tidak berpindah model.
-  Hanya API key yang boleh dirotasi (RAGAS_JUDGE_KEY_ENVS), sehingga skor retrieval dan generasi
-  dinilai oleh juri yang sama dan bisa dibandingkan.
-- Satu request menilai sampai BATCH_SIZE jawaban. Untuk tiap jawaban, juri memecahnya menjadi klaim
-  atomik, lalu menilai tiap klaim: supported (didukung konteks) dan relevant (menjawab pertanyaan).
-    Faithfulness     = klaim didukung / total klaim
-    Answer Relevance = klaim relevan  / total klaim
-- Bila respons tidak lengkap, hanya baris yang gagal diulang dan ukuran batch berikutnya diperkecil.
-- Checkpoint disimpan setiap request. Jalankan ulang untuk melanjutkan.
+Workbook default:
+    data/Excel/kanim_ragas_answer_generation_90_batch15.xlsx
+
+Gunakan --fresh untuk mengabaikan hasil evaluasi lama. Checkpoint disimpan setiap
+request sehingga proses dapat dilanjutkan tanpa menilai ulang baris yang sudah sukses.
 """
 
 from __future__ import annotations
