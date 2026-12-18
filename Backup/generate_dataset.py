@@ -609,16 +609,22 @@ def parse_answers(response_text: str, expected_count: int) -> dict[int, str]:
     return found
 
 
-def group_by_size(items: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
-    """Pecah batch jika ukuran prompt gabungan melewati batas aman."""
+def group_by_size(
+    items: list[dict[str, Any]],
+    *,
+    use_full_prompt: bool = False,
+) -> list[list[dict[str, Any]]]:
+    """Pecah batch jika estimasi isi prompt melewati batas aman."""
     groups: list[list[dict[str, Any]]] = []
     current: list[dict[str, Any]] = []
     current_size = 0
 
     for item in items:
-        item_size = len(item.get("prompt", "")) or (
-            len(item.get("context", "")) + len(item.get("question", ""))
-        )
+        if use_full_prompt:
+            item_size = len(item.get("prompt", ""))
+        else:
+            # Pada template gabungan, aturan prompt dipakai sekali bersama-sama.
+            item_size = len(item.get("context", "")) + len(item.get("question", ""))
         if current and current_size + item_size > MAX_BATCH_CHARS:
             groups.append(current)
             current = []
@@ -631,6 +637,7 @@ def group_by_size(items: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
         groups.append(current)
 
     return groups
+
 
 # ============================================================
 # GENERASI LLM DENGAN RETRY DAN SPLIT BATCH
@@ -907,7 +914,7 @@ def answer_batch(entries, parts, call, wait) -> None:
     error_text = ""
 
     try:
-        for group in group_by_size(items):
+        for group in group_by_size(items, use_full_prompt=parts is None):
             answers.update(solve_items(group, parts, call, wait, stats))
     except Exception as exc:
         error_text = f"error: {type(exc).__name__}: {exc}"[:300]
