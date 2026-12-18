@@ -467,7 +467,7 @@ class _NoWait:
 def install_batch_hooks(chatbot):
     """Tunda pemanggilan LLM saat retrieval, lalu kumpulkan prompt per batch."""
     import LLM.chatbot as chatbot_module
-    from LLM.generator import generate_answer as real_generate
+    from LLM.generator import generate_answer_stream as real_generate
 
     if not hasattr(chatbot_module, "generate_answer"):
         raise RuntimeError(
