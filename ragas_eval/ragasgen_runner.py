@@ -3,7 +3,7 @@ Evaluasi Generasi Chatbot Imigrasi - Faithfulness & Answer Relevance.
 LLM-as-a-judge: SATU model juri tetap (sama dengan ragas_runner), banyak pertanyaan per prompt.
 
 Jalankan:
-    python -m ragas_eval.evaluate_generation_ragas
+    python -m ragas_eval.ragasgen_runner
 
 Cara kerja:
 - Model juri = base.JUDGE_MODEL (diatur lewat RAGAS_JUDGE_MODEL di .env), tidak berpindah model.
@@ -19,6 +19,7 @@ Cara kerja:
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
@@ -43,13 +44,17 @@ except ImportError:
 # ============================================================
 
 EXCEL_DIR = base.EXCEL_DIR
-INPUT_FILE = Path(os.getenv("RAGAS_GENERATION_INPUT_FILE",
-                            str(EXCEL_DIR / "ragas_dataset_generation2.xlsx"))).expanduser()
-OUTPUT_FILE = Path(os.getenv("RAGAS_GENERATION_OUTPUT_FILE",
-                             str(EXCEL_DIR / "Hasil_Evaluasi_Generasi_RAGAS2.xlsx"))).expanduser()
-SHEET_NAME = "Dataset Generation"
+INPUT_FILE = Path(os.getenv(
+    "RAGAS_GENERATION_INPUT_FILE",
+    str(EXCEL_DIR / "kanim_ragas_answer_generation_90_batch15.xlsx"),
+)).expanduser()
+OUTPUT_FILE = Path(os.getenv(
+    "RAGAS_GENERATION_OUTPUT_FILE",
+    str(EXCEL_DIR / "Hasil_Evaluasi_Generasi_RAGAS_K1K2K3.xlsx"),
+)).expanduser()
+SHEET_NAME = os.getenv("RAGAS_GENERATION_SHEET", "Dataset Generation")
 
-BATCH_SIZE = int(os.getenv("RAGAS_GENERATION_BATCH_SIZE", "5"))              # jawaban per request (1-10)
+BATCH_SIZE = int(os.getenv("RAGAS_GENERATION_BATCH_SIZE", "5"))  # jawaban per request (1-10)
 MAX_PROMPT_TOKENS = int(os.getenv("RAGAS_GENERATION_MAX_PROMPT_TOKENS", "40000"))
 OUTPUT_TOKEN_RESERVE = base.OUTPUT_TOKEN_RESERVE
 MAX_REQUEST_FAILURES_PER_ROW = base.MAX_REQUEST_FAILURES_PER_ROW
@@ -58,8 +63,8 @@ ONLY_SUCCESSFUL_GENERATION = True
 RESUME = True
 EXCEL_CELL_LIMIT = 32_000
 
-METRIC_VERSION = "generation-atomic-claims-v1"
-PROMPT_VERSION = "judge-faithfulness-answer-relevance-v4-single-model"
+METRIC_VERSION = "claim-faithfulness-claim-relevance-abstention-v2"
+PROMPT_VERSION = "judge-claim-support-relevance-abstention-v5-single-model"
 
 
 # ============================================================
@@ -67,48 +72,117 @@ PROMPT_VERSION = "judge-faithfulness-answer-relevance-v4-single-model"
 # ============================================================
 
 def fingerprint(row: dict) -> str:
-    """Sidik jari input juri. Berubah bila jawaban, konteks, prompt, atau model juri berubah."""
+    """Fingerprint all substantive inputs and evaluator protocol versions."""
     payload = json.dumps(
-        [row["user_input"], row["response"], row["retrieved_contexts"],
-         base.JUDGE_MODEL, METRIC_VERSION, PROMPT_VERSION],
+        [
+            row["user_input"], row["response"], row["retrieved_contexts"],
+            row.get("category_key", ""), row.get("expected_behavior", ""),
+            base.JUDGE_MODEL, METRIC_VERSION, PROMPT_VERSION,
+        ],
         ensure_ascii=False,
+        sort_keys=True,
     )
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
-def load_generation_dataset(path: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
+def load_generation_dataset(
+    path: Path,
+    sheet_name: str = SHEET_NAME,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Load the K1/K2/K3 generation workbook and validate its schema."""
+    path = path.expanduser().resolve()
     if not path.exists():
         raise FileNotFoundError(f"File dataset tidak ditemukan: {path}")
-    raw = pd.read_excel(path, sheet_name=SHEET_NAME, engine="openpyxl")
-    required = ["question", "retrieved_contexts", "response", "language", "topic"]
-    missing = [col for col in required if col not in raw.columns]
-    if missing:
-        raise ValueError(f"Kolom wajib tidak ditemukan: {missing}")
 
-    df = pd.DataFrame()
+    raw = pd.read_excel(path, sheet_name=sheet_name, engine="openpyxl")
+    raw.columns = [str(column).strip() for column in raw.columns]
+
+    required = ["question", "retrieved_contexts", "response", "language", "topic"]
+    missing = [column for column in required if column not in raw.columns]
+    if missing:
+        raise ValueError(
+            f"Kolom wajib tidak ditemukan pada sheet '{sheet_name}': {missing}. "
+            f"Kolom tersedia: {list(raw.columns)}"
+        )
+
+    df = pd.DataFrame(index=raw.index)
     df["row_id"] = raw["row_id"] if "row_id" in raw.columns else range(1, len(raw) + 1)
-    df["question_id"] = raw["question_id"] if "question_id" in raw.columns else df["row_id"]
+    df["question_id"] = (
+        raw["question_id"] if "question_id" in raw.columns else df["row_id"].astype(str)
+    )
     df["language"] = raw["language"].apply(base.clean_text)
     df["topic"] = raw["topic"].apply(base.clean_text)
+    df["category"] = (
+        raw["category"].apply(base.clean_text)
+        if "category" in raw.columns else ""
+    )
+    df["category_key"] = (
+        raw["category_key"].apply(base.clean_text)
+        if "category_key" in raw.columns
+        else (
+            raw["Kategori_Key"].apply(base.clean_text)
+            if "Kategori_Key" in raw.columns
+            else raw["topic"].apply(base.clean_text)
+        )
+    )
+    df["expected_behavior"] = (
+        raw["expected_behavior"].apply(base.clean_text)
+        if "expected_behavior" in raw.columns else ""
+    )
+    df["expected_llm_call"] = (
+        raw["expected_llm_call"].apply(base.clean_text)
+        if "expected_llm_call" in raw.columns else ""
+    )
     df["user_input"] = raw["question"].apply(base.clean_text)
     df["retrieved_contexts"] = raw["retrieved_contexts"].apply(base.parse_contexts)
     df["response"] = raw["response"].apply(base.clean_text)
 
-    invalid_mask = df["user_input"].eq("") | df["response"].eq("")
-    if ONLY_SUCCESSFUL_GENERATION and "generation_status" in raw.columns:
-        status = raw["generation_status"].apply(base.clean_text).str.lower()
-        invalid_mask |= ~status.isin(["success", "sukses", "ok", "berhasil", ""])
+    for column in (
+        "generation_status", "retrieval_status", "found", "context_count",
+        "response_time_seconds", "batch_request_response_time_seconds",
+        "response_time_method", "llm_response_batch_size",
+    ):
+        if column in raw.columns:
+            df[column] = raw[column]
 
-    invalid = df.loc[invalid_mask].drop(columns=["retrieved_contexts"]).copy()
+    invalid_mask = df["user_input"].eq("") | df["response"].eq("")
+    if "generation_status" in df.columns:
+        status = df["generation_status"].apply(base.clean_text).str.lower()
+        invalid_mask |= ~status.isin(["success", "sukses", "ok", "berhasil"])
+
+    invalid = df.loc[invalid_mask].drop(
+        columns=["retrieved_contexts"], errors="ignore"
+    ).copy()
     valid = df.loc[~invalid_mask].copy().reset_index(drop=True)
     if valid.empty:
-        raise ValueError("Tidak ada baris valid untuk dievaluasi.")
+        raise ValueError("Tidak ada baris generasi sukses yang valid untuk dievaluasi.")
+
+    if valid["row_id"].duplicated().any():
+        duplicates = valid.loc[
+            valid["row_id"].duplicated(keep=False), "row_id"
+        ].tolist()[:10]
+        raise ValueError(f"row_id duplikat ditemukan: {duplicates}")
+
+    duplicate_questions = valid.duplicated(
+        subset=["question_id", "language"], keep=False
+    )
+    if duplicate_questions.any():
+        examples = valid.loc[
+            duplicate_questions, ["question_id", "language", "category_key"]
+        ].head(10).to_dict("records")
+        raise ValueError(f"Kombinasi question_id + language duplikat: {examples}")
 
     no_context = int(valid["retrieved_contexts"].map(len).eq(0).sum())
-    print("\nJumlah data berdasarkan bahasa:")
+    print("\nDistribusi kategori:")
+    print(valid.groupby("category_key", dropna=False).size().to_string())
+    print("\nDistribusi bahasa:")
     print(valid.groupby("language", dropna=False).size().to_string())
-    print(f"\nData valid: {len(valid)} | Dilewati: {len(invalid)} | Tanpa konteks: {no_context}")
+    print(
+        f"\nData valid: {len(valid)} | Dilewati: {len(invalid)} "
+        f"| Tanpa konteks: {no_context}"
+    )
     return valid, invalid
+
 
 
 # ============================================================
