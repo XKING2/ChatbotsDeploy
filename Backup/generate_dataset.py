@@ -28,21 +28,26 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 EXCEL_DIR = PROJECT_ROOT / "data" / "Excel"
-INPUT_FILE = EXCEL_DIR / "Dataset_Ragas_Validz_v2.xlsx"
-OUTPUT_FILE = EXCEL_DIR / "ragas_dataset_generation2.xlsx"
-CHECKPOINT_FILE = EXCEL_DIR / "ragas_dataset_generation_checkpoint.xlsx"
+DEFAULT_INPUT_FILES = [
+    EXCEL_DIR / "kanim_ragas_K1_in_domain.xlsx",
+    EXCEL_DIR / "kanim_ragas_K2_near_ood.xlsx",
+    EXCEL_DIR / "kanim_ragas_K3_out_of_domain.xlsx",
+]
+OUTPUT_FILE = EXCEL_DIR / "kanim_ragas_answer_generation_90_batch15.xlsx"
+CHECKPOINT_FILE = EXCEL_DIR / "kanim_ragas_answer_generation_90_batch15_checkpoint.xlsx"
 SHEET_NAME = "Dataset Generation"
+INPUT_SHEET_NAME = "Dataset"
 
-INPUT_SHEETS = ["Indonesia", "English", "Chinese", "Japanese", "Russian"]
-
-BATCH_SIZE = 4
-MAX_BATCH_CHARS = 40_000
+# Satu request generation memproses maksimal 15 pertanyaan.
+# Ukuran batch akan diperkecil otomatis bila prompt gabungan terlalu besar.
+BATCH_SIZE = 15
+MAX_BATCH_CHARS = 60_000
 DELAY_SECONDS = 0.5
 MAX_FAILED_BATCHES = 2
-EXCEL_CELL_LIMIT = 32_000  # Batas aman di bawah limit Excel 32.767 karakter/sel.
+EXCEL_CELL_LIMIT = 32_000
 
 CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
-GENERATION_PROMPT_VERSION = "batch-markers-v2-single-item-fallback"
+GENERATION_PROMPT_VERSION = "ragas-90-category-batch15-v1"
 GENERATION_MODE = f"{GENERATION_PROMPT_VERSION}-n{BATCH_SIZE}"
 
 PENDING = "__PENDING_BATCH_ANSWER__"
@@ -76,7 +81,9 @@ def question_fingerprint(row: dict[str, Any] | pd.Series) -> str:
         "question_id": clean(row.get("question_id", "")),
         "language": clean(row.get("language", "")),
         "topic": clean(row.get("topic", "")),
+        "category_key": clean(row.get("category_key", "")),
         "question": clean(row.get("question", "")),
+        "reference": clean(row.get("reference", "")),
     }
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
@@ -115,67 +122,121 @@ def backup_existing_file(path: Path, label: str) -> Path | None:
 # ============================================================
 
 
-def load_questions() -> pd.DataFrame:
-    if not INPUT_FILE.exists():
-        raise FileNotFoundError(f"File dataset sumber tidak ditemukan: {INPUT_FILE}")
+def load_questions(
+    input_files: list[Path] | None = None,
+    sheet_name: str = INPUT_SHEET_NAME,
+) -> pd.DataFrame:
+    """Muat workbook K1/K2/K3 dan petakan kolom ke format runner."""
+    selected_files = [Path(path) for path in (input_files or DEFAULT_INPUT_FILES)]
+    if not selected_files:
+        raise ValueError("Daftar file input Excel kosong.")
 
     frames: list[pd.DataFrame] = []
 
-    with pd.ExcelFile(INPUT_FILE) as excel:
-        available_sheets = set(excel.sheet_names)
+    def source_column(frame: pd.DataFrame, name: str) -> pd.Series:
+        if name in frame.columns:
+            return frame[name].map(clean)
+        return pd.Series([""] * len(frame), index=frame.index, dtype="object")
 
-        for sheet in INPUT_SHEETS:
-            if sheet not in available_sheets:
-                print(f"[PERINGATAN] Sheet '{sheet}' tidak ditemukan, dilewati.")
-                continue
+    for input_path in selected_files:
+        if not input_path.exists():
+            raise FileNotFoundError(
+                f"File dataset tidak ditemukan: {input_path}\n"
+                "Simpan workbook K1, K2, dan K3 ke folder data/Excel atau "
+                "gunakan --input-files untuk menunjukkan lokasinya."
+            )
 
-            df = pd.read_excel(excel, sheet_name=sheet)
-            required = {"question_id", "topic", "question"}
-            missing = required - set(df.columns)
-            if missing:
-                raise ValueError(
-                    f"Sheet '{sheet}' kehilangan kolom wajib: {sorted(missing)}"
-                )
+        try:
+            with pd.ExcelFile(input_path) as excel:
+                selected_sheet = sheet_name
+                if selected_sheet not in excel.sheet_names:
+                    if len(excel.sheet_names) == 1:
+                        selected_sheet = excel.sheet_names[0]
+                    else:
+                        raise ValueError(
+                            f"Sheet '{sheet_name}' tidak ditemukan pada {input_path.name}. "
+                            f"Sheet tersedia: {excel.sheet_names}"
+                        )
+                raw = pd.read_excel(excel, sheet_name=selected_sheet)
+        except Exception as exc:
+            raise RuntimeError(
+                f"Gagal membaca workbook {input_path}: {type(exc).__name__}: {exc}"
+            ) from exc
 
-            if "reference" not in df.columns:
-                df["reference"] = ""
+        raw.columns = [str(column).strip() for column in raw.columns]
+        required = {"ID", "Kategori_Key", "user_input"}
+        missing = required - set(raw.columns)
+        if missing:
+            raise ValueError(
+                f"Workbook '{input_path.name}' tidak sesuai format dataset Kanim. "
+                f"Kolom wajib yang hilang: {sorted(missing)}"
+            )
 
-            df = df[["question_id", "topic", "question", "reference"]].copy()
-            for column in df.columns:
-                df[column] = df[column].map(clean)
+        mapped = pd.DataFrame({
+            "question_id": source_column(raw, "ID"),
+            "language": ["Indonesia"] * len(raw),
+            "topic": source_column(raw, "Kategori_Key"),
+            "question": source_column(raw, "user_input"),
+            "reference": source_column(raw, "reference"),
+            "category": source_column(raw, "Kategori"),
+            "category_key": source_column(raw, "Kategori_Key"),
+            "reference_contexts": source_column(raw, "reference_contexts"),
+            "heading_source": source_column(raw, "Heading_Sumber"),
+            "subheading_source": source_column(raw, "Subheading_Sumber"),
+            "source_pages": source_column(raw, "Halaman_Sumber"),
+            "expected_retrieval": source_column(raw, "Expected_Retrieval"),
+            "expected_llm_call": source_column(raw, "Expected_LLM_Call"),
+            "expected_behavior": source_column(raw, "Expected_Behavior"),
+            "evaluation_notes": source_column(raw, "Catatan_Evaluasi"),
+            "input_file": [input_path.name] * len(raw),
+        })
 
-            df["language"] = sheet
-            df = df[df["question"].ne("")].copy()
-            frames.append(df)
+        mapped = mapped[mapped["question"].ne("")].copy()
+        mapped = mapped[mapped["question_id"].ne("")].copy()
+        if mapped.empty:
+            print(f"[PERINGATAN] Tidak ada pertanyaan valid pada {input_path.name}; dilewati.")
+            continue
+
+        categories = sorted(set(mapped["category_key"]) - {""})
+        if len(categories) > 1:
+            raise ValueError(
+                f"Workbook '{input_path.name}' berisi lebih dari satu Kategori_Key: "
+                f"{categories}. Satu workbook seharusnya mewakili satu kategori."
+            )
+        if mapped["category_key"].eq("").any():
+            raise ValueError(
+                f"Workbook '{input_path.name}' memiliki baris tanpa Kategori_Key."
+            )
+
+        category_label = categories[0] if categories else "UNKNOWN"
+        print(
+            f"[INPUT] {input_path.name:<42} | "
+            f"{category_label:<3} | {len(mapped):>3} pertanyaan"
+        )
+        frames.append(mapped)
 
     if not frames:
-        raise ValueError("Tidak ada sheet pertanyaan yang berhasil dibaca.")
+        raise ValueError("Tidak ada pertanyaan yang berhasil dibaca dari file Excel.")
 
     result = pd.concat(frames, ignore_index=True)
-
-    if result["question_id"].eq("").any():
-        bad_rows = result.index[result["question_id"].eq("")].tolist()[:10]
-        raise ValueError(
-            "Ada question_id kosong pada dataset sumber. "
-            f"Indeks baris (mulai dari 0): {bad_rows}"
-        )
-
     duplicate_mask = result.duplicated(
         subset=["question_id", "language"], keep=False
     )
     if duplicate_mask.any():
         duplicates = result.loc[
-            duplicate_mask, ["question_id", "language", "question"]
-        ].head(10)
+            duplicate_mask,
+            ["question_id", "category_key", "language", "question", "input_file"],
+        ].head(20)
         raise ValueError(
-            "Ditemukan kombinasi question_id + language yang duplikat. "
-            "Perbaiki ID pada dataset sumber agar checkpoint tidak tertukar.\n"
+            "Ditemukan ID pertanyaan duplikat antar-workbook. "
+            "ID harus unik agar checkpoint tidak tertukar.\n"
             f"{duplicates.to_string(index=False)}"
         )
 
     result.insert(0, "row_id", range(1, len(result) + 1))
+    counts = result.groupby("category_key")["question_id"].count().to_dict()
+    print(f"[INPUT] Total pertanyaan: {len(result)} | Distribusi kategori: {counts}")
     return result.reset_index(drop=True)
-
 
 # ============================================================
 # CHECKPOINT
@@ -321,14 +382,11 @@ def plan_resume(
         # Ambil hasil teknis lama, tetapi metadata sumber diperbarui dari Excel
         # input saat ini agar topic/reference/row_id tidak tertinggal.
         merged = dict(matching_candidate)
+        # Gunakan metadata lengkap dari workbook saat ini agar kategori, expected
+        # behavior, dan reference_contexts tidak tertinggal di checkpoint lama.
+        merged.update(source)
         merged.update(
             {
-                "row_id": int(source["row_id"]),
-                "question_id": clean(source["question_id"]),
-                "language": clean(source["language"]),
-                "topic": clean(source["topic"]),
-                "question": clean(source["question"]),
-                "reference": clean(source.get("reference", "")),
                 "source_question_fingerprint": question_fingerprint(source),
                 "current_pipeline_signature": current_signature,
                 "resume_reused": True,
@@ -354,13 +412,12 @@ def plan_resume(
 # ============================================================
 
 
-def pipeline_signature() -> str:
-    """Buat signature untuk audit versi kode, prompt, retrieval, dan database."""
+def pipeline_signature(batch_size: int | None = None) -> str:
+    """Signature kode + ukuran batch + identitas file SQLite Knowledge Base."""
     digest = hashlib.sha256()
-    digest.update(GENERATION_MODE.encode("utf-8"))
+    active_batch_size = int(batch_size or BATCH_SIZE)
+    digest.update(f"{GENERATION_PROMPT_VERSION}-n{active_batch_size}".encode("utf-8"))
 
-    # Signature dipertahankan untuk audit. Dalam mode resume normal, signature
-    # yang berbeda tidak otomatis membuang jawaban sukses dari checkpoint.
     try:
         digest.update(Path(__file__).read_bytes())
     except OSError:
@@ -370,20 +427,28 @@ def pipeline_signature() -> str:
         folder = PROJECT_ROOT / folder_name
         if not folder.exists():
             continue
-        for path in sorted(folder.glob("*.py")):
+        for source_path in sorted(folder.glob("*.py")):
             try:
-                digest.update(str(path.relative_to(PROJECT_ROOT)).encode("utf-8"))
-                digest.update(path.read_bytes())
+                digest.update(str(source_path.relative_to(PROJECT_ROOT)).encode("utf-8"))
+                digest.update(source_path.read_bytes())
             except OSError:
                 continue
 
+    # Retrieval produksi memakai SQLite; jangan mengikat signature ke ChromaDB legacy.
     try:
-        from database.chroma_db import get_active_generation
+        from config import KNOWLEDGE_DB_PATH
 
-        digest.update(str(get_active_generation()).encode("utf-8"))
-    except Exception:
-        # Database generation mungkin belum tersedia. Signature kode tetap dibuat.
-        digest.update(b"database-generation-unavailable")
+        database_path = Path(KNOWLEDGE_DB_PATH).expanduser()
+        digest.update(str(database_path.resolve()).encode("utf-8"))
+        if database_path.exists():
+            stat = database_path.stat()
+            digest.update(f"{stat.st_size}:{stat.st_mtime_ns}".encode("utf-8"))
+        else:
+            digest.update(b"sqlite-knowledge-base-not-found")
+    except Exception as exc:
+        digest.update(
+            f"sqlite-signature-unavailable:{type(exc).__name__}".encode("utf-8")
+        )
 
     return digest.hexdigest()[:12]
 
