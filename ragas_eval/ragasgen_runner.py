@@ -399,11 +399,18 @@ def make_summary(results: pd.DataFrame) -> pd.DataFrame:
         return pd.DataFrame()
 
     groups = [("Keseluruhan", results)]
-    for column, label in (
-        ("category_key", "Kategori"),
-        ("language", "Bahasa"),
-        ("topic", "Topik"),
-    ):
+    group_columns = [("category_key", "Kategori"), ("language", "Bahasa")]
+    topic_duplicates_category = (
+        "topic" in results.columns
+        and "category_key" in results.columns
+        and results["topic"].fillna("").astype(str).reset_index(drop=True).equals(
+            results["category_key"].fillna("").astype(str).reset_index(drop=True)
+        )
+    )
+    if "topic" in results.columns and not topic_duplicates_category:
+        group_columns.append(("topic", "Topik"))
+
+    for column, label in group_columns:
         if column in results.columns:
             groups.extend(
                 (f"{label}: {key}", group)
