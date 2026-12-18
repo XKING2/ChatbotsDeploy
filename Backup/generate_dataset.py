@@ -1381,9 +1381,55 @@ def main() -> None:
                 if entries:
                     counter = {"n": 0}
 
-                    def counted_call(prompt, _call=call, _counter=counter):
+                    def counted_call(
+                        prompt,
+                        item_keys,
+                        _call=call,
+                        _counter=counter,
+                    ):
+                        """Kirim satu batch stream dan ukur waktu akhir tiap jawaban."""
                         _counter["n"] += 1
-                        return _call(prompt)
+                        stream_started = None
+                        stream_text = ""
+                        completion_times: dict[int, float] = {}
+                        completed_indexes: set[int] = set()
+
+                        def on_chunk(delta):
+                            nonlocal stream_started, stream_text
+                            if delta is None:
+                                # Dipanggil generator pada awal setiap attempt stream,
+                                # termasuk ketika Gemini melakukan retry internal.
+                                stream_started = time.perf_counter()
+                                stream_text = ""
+                                completion_times.clear()
+                                completed_indexes.clear()
+                                return
+
+                            if not isinstance(delta, str) or not delta:
+                                return
+                            if stream_started is None:
+                                stream_started = time.perf_counter()
+                            stream_text += delta
+                            elapsed = time.perf_counter() - stream_started
+
+                            # Marker N berarti jawaban item ke-N sudah selesai keluar
+                            # dari stream. Index ini dipetakan ke pertanyaan aslinya.
+                            for match in END_MARKER_RE.finditer(stream_text):
+                                item_number = int(match.group(1))
+                                if (
+                                    1 <= item_number <= len(item_keys)
+                                    and item_number not in completed_indexes
+                                ):
+                                    completed_indexes.add(item_number)
+                                    completion_times[item_keys[item_number - 1]] = elapsed
+
+                        response_text = _call(prompt, on_chunk=on_chunk)
+                        stream_seconds = (
+                            time.perf_counter() - stream_started
+                            if stream_started is not None
+                            else 0.0
+                        )
+                        return response_text, completion_times, stream_seconds
 
                     answer_batch(entries, parts, counted_call, limiter.wait)
                     llm_requests += counter["n"]
