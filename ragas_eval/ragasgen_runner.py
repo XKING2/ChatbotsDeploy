@@ -10,6 +10,7 @@ abstention secara tepat berdasarkan bukti retrieval dan kategori dataset.
 Jalankan:
     python -m ragas_eval.ragasgen_runner --validate-only
     python -m ragas_eval.ragasgen_runner --limit 6
+    python -m ragas_eval.ragasgen_runner --category K3 --limit 6
     python -m ragas_eval.ragasgen_runner
 
 Workbook default:
@@ -487,6 +488,7 @@ def run_metadata() -> pd.DataFrame:
         {"setting": "answer_relevance_note", "value": "claim_relevance is a custom claim-level metric, NOT the built-in RAGAS AnswerRelevancy metric"},
         {"setting": "context_support", "value": "Direct evidence in retrieved contexts sufficient to answer the question; topical similarity is insufficient"},
         {"setting": "abstention_rule", "value": "K3 always expects abstention; K1/K2 expect abstention when retrieved contexts do not directly support the question"},
+        {"setting": "abstention_target_source", "value": "The judge derives should_abstain from category and direct retrieved-context support; it is a judge-assessed target, not a human-annotated gold label"},
         {"setting": "abstention_accuracy", "value": "is_abstention equals should_abstain"},
         {"setting": "judge_model", "value": base.JUDGE_MODEL},
         {"setting": "metric_version", "value": METRIC_VERSION},
@@ -671,6 +673,10 @@ def parse_args() -> argparse.Namespace:
         help="Batasi jumlah baris valid untuk uji awal.",
     )
     parser.add_argument(
+        "--category", action="append", choices=["K1", "K2", "K3"], default=None,
+        help="Filter kategori. Bisa diulang, misalnya --category K2 --category K3.",
+    )
+    parser.add_argument(
         "--batch-size", type=int, default=BATCH_SIZE,
         help="Jumlah jawaban per request juri (1-10).",
     )
@@ -712,6 +718,19 @@ def main() -> int:
     print(f"Judge model        : {base.JUDGE_MODEL}")
 
     data, invalid = load_generation_dataset(args.input, args.sheet)
+    if args.category:
+        selected_categories = {value.upper() for value in args.category}
+        data = data[
+            data["category_key"].astype(str).str.upper().isin(selected_categories)
+        ].copy().reset_index(drop=True)
+        if data.empty:
+            raise ValueError(
+                f"Tidak ada data valid untuk kategori: {sorted(selected_categories)}"
+            )
+        print(
+            f"[CATEGORY] Dipilih: {', '.join(sorted(selected_categories))} "
+            f"| jumlah: {len(data)}"
+        )
     if args.limit is not None:
         data = data.head(args.limit).copy().reset_index(drop=True)
         print(f"[LIMIT] Evaluasi dibatasi menjadi {len(data)} baris valid.")
@@ -725,6 +744,14 @@ def main() -> int:
     if not base.JUDGE_KEY_ENVS:
         raise ValueError(
             "RAGAS_JUDGE_KEY_ENVS tidak berisi nama environment variable."
+        )
+
+    generation_model = os.getenv("LLM_MODEL", "").strip()
+    if generation_model and generation_model == base.JUDGE_MODEL:
+        print(
+            "[PERINGATAN] RAGAS_JUDGE_MODEL sama dengan LLM_MODEL yang digunakan "
+            "untuk generasi. Pertimbangkan model juri terpisah untuk mengurangi "
+            "risiko self-evaluation bias."
         )
 
     plural = {
