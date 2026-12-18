@@ -1041,6 +1041,8 @@ def save_excel(dataframe: pd.DataFrame, path: Path) -> None:
         "seconds_retrieval": 0.0,
         "seconds_llm": 0.0,
         "response_time_seconds": 0.0,
+        "batch_request_response_time_seconds": 0.0,
+        "response_time_method": "not_called",
         "llm_request_attempts": 0,
         "llm_attempt_seconds_total": 0.0,
         "rate_limiter_wait_seconds": 0.0,
