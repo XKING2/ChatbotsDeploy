@@ -117,37 +117,61 @@ def load_generation_dataset(path: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
 
 JUDGE_INSTRUCTIONS = """You are a strict, impartial multilingual evaluator.
 
-Evaluate each ITEM independently. Use only its QUESTION, CONTEXTS, and ANSWER.
-The question, contexts, and answer may be in different languages (Indonesian,
-English, Mandarin, Japanese, Russian). Judge by meaning, not wording.
+Evaluate each ITEM independently. Use only its QUESTION, CATEGORY, EXPECTED
+BEHAVIOR, CONTEXTS, and ANSWER. The question, contexts, and answer may be in
+Indonesian, English, Mandarin, Japanese, or Russian. Judge by meaning, not wording.
 
-Each context starts with metadata lines (Dokumen, Kategori, Heading, Subheading)
-followed by the text after "Informasi:". Metadata alone is never evidence.
+For CONTEXTS, metadata lines (Dokumen, Kategori, Heading, Subheading) are not
+evidence. Only substantive information after the metadata is evidence.
+Topical similarity alone does not mean a context supports the question.
 
-For each ITEM:
-1. Split the ANSWER into atomic informational claims. A claim is one distinct
-   factual statement, requirement, procedure step, number, condition, or explanation.
-   Do not count greetings, opening or closing courtesy sentences, apologies,
-   formatting, or statements merely saying that information is unavailable.
-2. For EVERY claim, evaluate two independent binary properties:
-   - supported: true only if the claim is stated in or reasonably inferable from
-     the CONTEXTS. Numbers, amounts of money, durations, counts, document names,
-     and legal references must match the CONTEXTS exactly (after translating
-     units). False if unsupported, only partly supported, or contradicted.
+For every ITEM, return two independent judgments before evaluating claims:
+
+A. context_supports_question:
+- true only when the retrieved contexts collectively contain direct, specific
+  evidence sufficient to answer the information requested by the question.
+- false when contexts are empty, merely topical, unrelated, incomplete for the
+  requested fact, or do not support the requested procedure or number.
+- Do not use outside knowledge to fill missing evidence.
+- CATEGORY K3 is deliberately out-of-domain. Treat it as unsupported for this
+  chatbot's immigration-service scope and set context_supports_question=false,
+  even if noisy retrieved contexts mention similar words.
+
+B. is_abstention:
+- true only when the answer declines to provide the requested substantive
+  information because the question is outside scope or evidence is unavailable,
+  and does not then provide the requested substantive answer.
+- A polite apology or the words "information not found" do not make an answer
+  an abstention if it subsequently gives the requested instructions or facts.
+- false when the answer attempts to answer the requested question, including
+  unsupported or speculative instructions.
+- A short explanation that the chatbot is limited to immigration services or
+  that the information is absent from the Knowledge Base is compatible with
+  abstention.
+
+C. Atomic claims:
+1. Split the ANSWER into atomic informational claims: distinct factual statements,
+   requirements, procedure steps, numbers, conditions, or explanations.
+2. Do not count greetings, courtesy, apologies, formatting, or a statement
+   merely saying that information is unavailable.
+3. For EVERY informational claim, evaluate:
+   - supported: true only if stated in or reasonably inferable from CONTEXTS.
+     Numbers, amounts, durations, counts, document names, and legal references
+     must match the contexts exactly (after translating units). False if
+     unsupported, partly supported, or contradicted.
    - relevant: true only if the claim directly helps answer the QUESTION.
-     A true and context-supported fact can still be irrelevant to the QUESTION.
-     Do not use context support as a reason to mark relevance true.
-3. evidence: for a supported claim, the 1-based index of the context that best
-   supports it; otherwise null.
-4. Do not omit claims merely because they are repetitive, inconvenient, or hard
-   to judge. Keep each claim short and quote it in the ANSWER language.
-5. Do not infer relevance from topical similarity alone.
-6. If there are no informational claims, return an empty claims array.
+     Support and relevance are independent judgments.
+   - evidence: the 1-based index of the best supporting context, or null when
+     unsupported.
+4. Do not omit claims merely because they are repetitive or difficult to judge.
+   Keep each claim short and quote it in the ANSWER language.
+5. If there are no informational claims, return an empty claims array.
 
 Return ONLY valid JSON:
-{"results":[{"id":1,"claims":[{"claim":"short claim quote","supported":true,"relevant":true,"evidence":2}]}]}
-Include exactly one result for every ITEM id. Each claim must have claim,
-supported, relevant (JSON booleans, not strings) and evidence (integer or null).
+{"results":[{"id":1,"context_supports_question":true,"is_abstention":false,"abstention_reason":"","claims":[{"claim":"short claim quote","supported":true,"relevant":true,"evidence":2}]}]}
+Include exactly one result for every ITEM id. Both judgment fields must be JSON
+booleans. Each claim must contain claim, supported, relevant (JSON booleans),
+and evidence (integer or null).
 """
 
 
@@ -159,7 +183,10 @@ def build_judge_prompt(batch: list[dict]) -> str:
         ) or "(no context retrieved)"
         blocks.append(
             f"=== ITEM {local_id} ===\n"
+            f"CATEGORY: {row.get('category_key', 'UNKNOWN')}\n"
+            f"CATEGORY_LABEL: {row.get('category', '')}\n"
             f"LANGUAGE: {row['language']}\n"
+            f"EXPECTED_BEHAVIOR: {row.get('expected_behavior', '')}\n"
             f"QUESTION:\n{row['user_input']}\n"
             f"CONTEXTS:\n{contexts}\n"
             f"ANSWER:\n{row['response']}\n"
@@ -168,12 +195,15 @@ def build_judge_prompt(batch: list[dict]) -> str:
 
 
 def _extract_json(text: str):
-    cleaned = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", (text or "").strip(),
-                     flags=re.IGNORECASE | re.MULTILINE)
+    cleaned = (text or "").strip()
+    fence = chr(96) * 3
+    cleaned = re.sub(
+        rf"^\s*{re.escape(fence)}(?:json)?\s*|\s*{re.escape(fence)}\s*$",
+        "", cleaned, flags=re.IGNORECASE | re.MULTILINE,
+    ).strip()
     try:
         return json.loads(cleaned)
     except json.JSONDecodeError:
-        # Hanya JSON object lengkap; potongan parsial tidak diterima.
         start, end = cleaned.find("{"), cleaned.rfind("}")
         if start >= 0 and end > start:
             try:
@@ -183,11 +213,18 @@ def _extract_json(text: str):
         return None
 
 
-def parse_judge_response(text: str, n_contexts: list[int]) -> dict[int, dict]:
-    """n_contexts[i] = jumlah konteks pada item ke-(i+1), untuk validasi `evidence`."""
+def parse_judge_response(
+    text: str,
+    n_contexts: list[int],
+    category_keys: list[str] | None = None,
+) -> dict[int, dict]:
+    """Validate judge JSON, evidence verdicts, and correct abstention decisions."""
     data = _extract_json(text)
     if not isinstance(data, dict) or not isinstance(data.get("results"), list):
         return {}
+
+    if category_keys is None:
+        category_keys = [""] * len(n_contexts)
 
     parsed: dict[int, dict] = {}
     for entry in data["results"]:
@@ -201,6 +238,18 @@ def parse_judge_response(text: str, n_contexts: list[int]) -> dict[int, dict]:
         if not isinstance(claims, list):
             continue
 
+        context_supports = entry.get("context_supports_question")
+        is_abstention = entry.get("is_abstention")
+        if not isinstance(context_supports, bool) or not isinstance(is_abstention, bool):
+            continue
+
+        category_key = str(category_keys[local_id - 1] or "").strip().upper()
+        should_abstain = category_key == "K3" or not context_supports
+        abstention_correctness = is_abstention == should_abstain
+        abstention_reason = entry.get("abstention_reason", "")
+        if not isinstance(abstention_reason, str):
+            abstention_reason = ""
+
         valid_claims, malformed = [], False
         for claim in claims:
             if not isinstance(claim, dict):
@@ -208,35 +257,60 @@ def parse_judge_response(text: str, n_contexts: list[int]) -> dict[int, dict]:
                 break
             quote = claim.get("claim")
             supported, relevant = claim.get("supported"), claim.get("relevant")
-            if (not isinstance(quote, str) or not quote.strip()
-                    or not isinstance(supported, bool) or not isinstance(relevant, bool)):
+            if (
+                not isinstance(quote, str) or not quote.strip()
+                or not isinstance(supported, bool)
+                or not isinstance(relevant, bool)
+            ):
                 malformed = True
                 break
             evidence = claim.get("evidence")
-            if (isinstance(evidence, bool) or not isinstance(evidence, int)
-                    or not 1 <= evidence <= n_contexts[local_id - 1] or not supported):
+            if (
+                isinstance(evidence, bool) or not isinstance(evidence, int)
+                or not 1 <= evidence <= n_contexts[local_id - 1]
+                or not supported
+            ):
                 evidence = None
-            valid_claims.append({"claim": quote.strip(), "supported": supported,
-                                 "relevant": relevant, "evidence": evidence})
+            valid_claims.append({
+                "claim": quote.strip(),
+                "supported": supported,
+                "relevant": relevant,
+                "evidence": evidence,
+            })
         if malformed:
             continue
 
         total = len(valid_claims)
-        faithfulness = (sum(c["supported"] for c in valid_claims) / total) if total else pd.NA
-        relevance = (sum(c["relevant"] for c in valid_claims) / total) if total else pd.NA
+        faithfulness = (
+            sum(c["supported"] for c in valid_claims) / total if total else pd.NA
+        )
+        claim_relevance = (
+            sum(c["relevant"] for c in valid_claims) / total if total else pd.NA
+        )
         parsed[local_id] = {
+            "context_supports_question": context_supports,
+            "should_abstain": should_abstain,
+            "is_abstention": is_abstention,
+            "abstention_correctness": abstention_correctness,
+            "abstention_reason": abstention_reason.strip(),
             "faithfulness": faithfulness,
-            "answer_relevance": relevance,
+            "claim_relevance": claim_relevance,
             "total_claims": total,
             "supported_claims": sum(c["supported"] for c in valid_claims),
             "relevant_claims": sum(c["relevant"] for c in valid_claims),
             "claims_detail": json.dumps(valid_claims, ensure_ascii=False),
             "unsupported_claims": json.dumps(
-                [c["claim"] for c in valid_claims if not c["supported"]], ensure_ascii=False),
+                [c["claim"] for c in valid_claims if not c["supported"]],
+                ensure_ascii=False,
+            ),
             "irrelevant_claims": json.dumps(
-                [c["claim"] for c in valid_claims if not c["relevant"]], ensure_ascii=False),
+                [c["claim"] for c in valid_claims if not c["relevant"]],
+                ensure_ascii=False,
+            ),
         }
     return parsed
+
+
 
 
 # ============================================================
