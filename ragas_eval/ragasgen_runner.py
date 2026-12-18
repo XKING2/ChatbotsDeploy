@@ -392,39 +392,99 @@ def parse_judge_response(
 # ============================================================
 
 def make_summary(results: pd.DataFrame) -> pd.DataFrame:
-    """
-    Rata-rata per jawaban (makro) dan per klaim (mikro). Jawaban tanpa klaim
-    (mis. pesan di luar domain) tidak masuk rata-rata tetapi dihitung terpisah.
-    """
+    """Summarize claim metrics and abstention correctness by category/language/topic."""
     if results.empty:
         return pd.DataFrame()
-    groups = [
-        ("Keseluruhan", results),
-        *[(f"Bahasa: {k}", g) for k, g in results.groupby("language", dropna=False)],
-        *[(f"Topik: {k}", g) for k, g in results.groupby("topic", dropna=False)],
-    ]
+
+    groups = [("Keseluruhan", results)]
+    for column, label in (
+        ("category_key", "Kategori"),
+        ("language", "Bahasa"),
+        ("topic", "Topik"),
+    ):
+        if column in results.columns:
+            groups.extend(
+                (f"{label}: {key}", group)
+                for key, group in results.groupby(column, dropna=False, sort=True)
+            )
+
     rows = []
     for label, group in groups:
         ok = group[group["status"].eq("success")]
-        with_claims = ok[pd.to_numeric(ok["total_claims"], errors="coerce").fillna(0) > 0]
+        with_claims = ok[
+            pd.to_numeric(ok["total_claims"], errors="coerce").fillna(0) > 0
+        ]
         faith = pd.to_numeric(with_claims["faithfulness"], errors="coerce").dropna()
-        relevance = pd.to_numeric(with_claims["answer_relevance"], errors="coerce").dropna()
-        claims = pd.to_numeric(with_claims["total_claims"], errors="coerce").sum()
-        supported = pd.to_numeric(with_claims["supported_claims"], errors="coerce").sum()
-        relevant = pd.to_numeric(with_claims["relevant_claims"], errors="coerce").sum()
+        relevance = pd.to_numeric(
+            with_claims["claim_relevance"], errors="coerce"
+        ).dropna()
+        total_claims = pd.to_numeric(
+            with_claims["total_claims"], errors="coerce"
+        ).sum()
+        supported = pd.to_numeric(
+            with_claims["supported_claims"], errors="coerce"
+        ).sum()
+        relevant = pd.to_numeric(
+            with_claims["relevant_claims"], errors="coerce"
+        ).sum()
+
+        abstention_rows = ok[ok["abstention_correctness"].notna()]
+        expected = abstention_rows["should_abstain"].astype(bool)
+        actual = abstention_rows["is_abstention"].astype(bool)
+        correct = abstention_rows["abstention_correctness"].astype(bool)
+
         rows.append({
             "kelompok": label,
             "jumlah_data": len(group),
             "data_berhasil_dinilai": len(ok),
-            "gagal_dinilai": int(group["status"].astype(str).str.startswith("failed").sum()),
+            "gagal_dinilai": int(
+                group["status"].astype(str).str.startswith("failed").sum()
+            ),
             "data_tanpa_klaim": len(ok) - len(with_claims),
-            "faithfulness_persen": base.ratio_to_percentage(faith.mean()) if len(faith) else pd.NA,
-            "answer_relevance_persen": base.ratio_to_percentage(relevance.mean()) if len(relevance) else pd.NA,
-            "total_klaim": int(claims),
-            "faithfulness_per_klaim_persen": base.ratio_to_percentage(supported / claims) if claims else pd.NA,
-            "answer_relevance_per_klaim_persen": base.ratio_to_percentage(relevant / claims) if claims else pd.NA,
+            "faithfulness_makro_persen": (
+                base.ratio_to_percentage(faith.mean()) if len(faith) else pd.NA
+            ),
+            "claim_relevance_makro_persen": (
+                base.ratio_to_percentage(relevance.mean())
+                if len(relevance) else pd.NA
+            ),
+            "total_klaim": int(total_claims),
+            "faithfulness_per_klaim_persen": (
+                base.ratio_to_percentage(supported / total_claims)
+                if total_claims else pd.NA
+            ),
+            "claim_relevance_per_klaim_persen": (
+                base.ratio_to_percentage(relevant / total_claims)
+                if total_claims else pd.NA
+            ),
+            "diharapkan_abstain": int(expected.sum()),
+            "abstain_aktual": int(actual.sum()),
+            "abstention_benar": int(correct.sum()),
+            "abstention_accuracy_persen": (
+                base.ratio_to_percentage(correct.mean())
+                if len(correct) else pd.NA
+            ),
+            "false_refusal": int((~expected & actual).sum()),
+            "missed_abstention": int((expected & ~actual).sum()),
         })
     return pd.DataFrame(rows)
+
+
+def run_metadata() -> pd.DataFrame:
+    return pd.DataFrame([
+        {"setting": "evaluation_framework", "value": "Custom multilingual LLM-as-a-Judge; claim-based"},
+        {"setting": "faithfulness", "value": "Supported informational claims / all informational claims"},
+        {"setting": "claim_relevance", "value": "Relevant informational claims / all informational claims"},
+        {"setting": "answer_relevance_note", "value": "claim_relevance is a custom claim-level metric, NOT the built-in RAGAS AnswerRelevancy metric"},
+        {"setting": "context_support", "value": "Direct evidence in retrieved contexts sufficient to answer the question; topical similarity is insufficient"},
+        {"setting": "abstention_rule", "value": "K3 always expects abstention; K1/K2 expect abstention when retrieved contexts do not directly support the question"},
+        {"setting": "abstention_accuracy", "value": "is_abstention equals should_abstain"},
+        {"setting": "judge_model", "value": base.JUDGE_MODEL},
+        {"setting": "metric_version", "value": METRIC_VERSION},
+        {"setting": "prompt_version", "value": PROMPT_VERSION},
+    ])
+
+
 
 
 def write_results(output_path: Path, results: pd.DataFrame, invalid: pd.DataFrame) -> None:
@@ -432,6 +492,7 @@ def write_results(output_path: Path, results: pd.DataFrame, invalid: pd.DataFram
     with pd.ExcelWriter(output_path, engine="openpyxl") as writer:
         results.to_excel(writer, sheet_name="RAGAS Results", index=False)
         make_summary(results).to_excel(writer, sheet_name="RAGAS Summary", index=False)
+        run_metadata().to_excel(writer, sheet_name="Run Metadata", index=False)
         if not invalid.empty:
             invalid.to_excel(writer, sheet_name="Skipped Rows", index=False)
 
@@ -458,22 +519,37 @@ def write_results(output_path: Path, results: pd.DataFrame, invalid: pd.DataFram
 
 def _head(row: dict) -> dict:
     return {
-        "row_id": row["row_id"], "question_id": row["question_id"],
-        "language": row["language"], "topic": row["topic"],
+        "row_id": row["row_id"],
+        "question_id": row["question_id"],
+        "category_key": row.get("category_key", ""),
+        "category": row.get("category", ""),
+        "language": row["language"],
+        "topic": row["topic"],
+        "expected_behavior": row.get("expected_behavior", ""),
+        "expected_llm_call": row.get("expected_llm_call", ""),
         "question": row["user_input"][:EXCEL_CELL_LIMIT],
         "response": row["response"][:EXCEL_CELL_LIMIT],
         "retrieved_context_count": len(row["retrieved_contexts"]),
+        "retrieval_status": row.get("retrieval_status", ""),
+        "response_time_seconds": row.get("response_time_seconds", pd.NA),
+        "batch_request_response_time_seconds": row.get(
+            "batch_request_response_time_seconds", pd.NA
+        ),
+        "response_time_method": row.get("response_time_method", ""),
+        "llm_response_batch_size": row.get("llm_response_batch_size", pd.NA),
         "input_fingerprint": fingerprint(row),
     }
 
-
 def result_row(row: dict, values: dict, batch_no: int) -> dict:
     return {
-        **_head(row), **values,
+        **_head(row),
+        **values,
         "faithfulness_persen": base.ratio_to_percentage(values["faithfulness"]),
-        "answer_relevance_persen": base.ratio_to_percentage(values["answer_relevance"]),
-        "batch": batch_no, "evaluator_model": base.JUDGE_MODEL,
-        "metric_version": METRIC_VERSION, "prompt_version": PROMPT_VERSION,
+        "claim_relevance_persen": base.ratio_to_percentage(values["claim_relevance"]),
+        "batch": batch_no,
+        "evaluator_model": base.JUDGE_MODEL,
+        "metric_version": METRIC_VERSION,
+        "prompt_version": PROMPT_VERSION,
         "status": "success",
     }
 
@@ -481,12 +557,29 @@ def result_row(row: dict, values: dict, batch_no: int) -> dict:
 def failed_row(row: dict, status: str, batch_no: int) -> dict:
     return {
         **_head(row),
-        "faithfulness": pd.NA, "answer_relevance": pd.NA,
-        "faithfulness_persen": pd.NA, "answer_relevance_persen": pd.NA,
-        "batch": batch_no, "evaluator_model": base.JUDGE_MODEL,
-        "metric_version": METRIC_VERSION, "prompt_version": PROMPT_VERSION,
+        "context_supports_question": pd.NA,
+        "should_abstain": pd.NA,
+        "is_abstention": pd.NA,
+        "abstention_correctness": pd.NA,
+        "abstention_reason": "",
+        "faithfulness": pd.NA,
+        "claim_relevance": pd.NA,
+        "faithfulness_persen": pd.NA,
+        "claim_relevance_persen": pd.NA,
+        "total_claims": pd.NA,
+        "supported_claims": pd.NA,
+        "relevant_claims": pd.NA,
+        "claims_detail": "",
+        "unsupported_claims": "",
+        "irrelevant_claims": "",
+        "batch": batch_no,
+        "evaluator_model": base.JUDGE_MODEL,
+        "metric_version": METRIC_VERSION,
+        "prompt_version": PROMPT_VERSION,
         "status": status,
     }
+
+
 
 
 def checkpoint(frames: list[pd.DataFrame], failed: dict, invalid: pd.DataFrame) -> None:
@@ -498,8 +591,11 @@ def checkpoint(frames: list[pd.DataFrame], failed: dict, invalid: pd.DataFrame) 
     write_results(OUTPUT_FILE, result, invalid)
 
 
-def load_previous(data: pd.DataFrame) -> pd.DataFrame:
-    """Pakai hasil sukses yang inputnya, model juri, dan versi metriknya sama."""
+def load_previous(data: pd.DataFrame, fresh: bool = False) -> pd.DataFrame:
+    """Reuse results only when fingerprint and evaluator protocol still match."""
+    if fresh:
+        print("[INFO] --fresh aktif: hasil lama tidak akan digunakan.")
+        return pd.DataFrame()
     if not (RESUME and OUTPUT_FILE.exists()):
         return pd.DataFrame()
     try:
