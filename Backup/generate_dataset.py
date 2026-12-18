@@ -944,9 +944,13 @@ def answer_batch(entries, parts, call, wait) -> None:
         )
         output["llm_requests_in_batch"] = int(stats["requests"])
         output["batch_prompt_chars"] = int(stats["prompt_chars"])
+        # Durasi total mencakup retrieval, semua percobaan API, dan waktu antrean.
+        # Latency request yang menghasilkan jawaban tetap disimpan terpisah pada
+        # response_time_seconds / seconds_llm.
         output["seconds_total"] = round(
             float(output.get("seconds_retrieval", 0.0) or 0.0)
-            + response_seconds,
+            + float(metric.get("attempt_seconds_total", 0.0) or 0.0)
+            + float(metric.get("rate_limiter_wait_seconds", 0.0) or 0.0),
             3,
         )
 
