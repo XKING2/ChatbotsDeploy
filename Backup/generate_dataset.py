@@ -868,6 +868,8 @@ def prepare_row(
                 "seconds_total": round(retrieval_seconds, 3),
                 "seconds_llm": 0.0,
                 "response_time_seconds": 0.0,
+                "batch_request_response_time_seconds": 0.0,
+                "response_time_method": "not_called",
                 "llm_request_attempts": 0,
                 "llm_attempt_seconds_total": 0.0,
                 "rate_limiter_wait_seconds": 0.0,
@@ -916,6 +918,8 @@ def prepare_row(
         "seconds_total": round(retrieval_seconds, 3),
         "seconds_llm": 0.0,
         "response_time_seconds": 0.0,
+        "batch_request_response_time_seconds": 0.0,
+        "response_time_method": "pending" if needs_llm else "not_called",
         "llm_request_attempts": 0,
         "llm_attempt_seconds_total": 0.0,
         "rate_limiter_wait_seconds": 0.0,
@@ -937,7 +941,7 @@ def prepare_row(
 
 
 def answer_batch(entries, parts, call, wait) -> None:
-    """Isi jawaban serta catat latency request aktual untuk setiap item."""
+    """Isi jawaban dan catat waktu selesai streaming untuk setiap pertanyaan."""
     items = [
         {**item, "key": key}
         for key, (_output, item) in enumerate(entries)
@@ -948,7 +952,9 @@ def answer_batch(entries, parts, call, wait) -> None:
         "prompt_chars": 0,
         "item_metrics": {},
         "successful_response_seconds": {},
+        "successful_batch_request_seconds": {},
         "successful_response_mode": {},
+        "successful_response_timing_method": {},
         "successful_response_batch_size": {},
     }
     answers: dict[int, tuple[str | None, str]] = {}
@@ -967,9 +973,16 @@ def answer_batch(entries, parts, call, wait) -> None:
         response_seconds = float(
             stats["successful_response_seconds"].get(key, 0.0) or 0.0
         )
+        batch_request_seconds = float(
+            stats["successful_batch_request_seconds"].get(key, 0.0) or 0.0
+        )
 
         output["seconds_llm"] = round(response_seconds, 3)
         output["response_time_seconds"] = round(response_seconds, 3)
+        output["batch_request_response_time_seconds"] = round(batch_request_seconds, 3)
+        output["response_time_method"] = stats["successful_response_timing_method"].get(
+            key, "no_successful_response"
+        )
         output["llm_attempt_seconds_total"] = round(
             float(metric.get("attempt_seconds_total", 0.0) or 0.0), 3
         )
@@ -985,9 +998,7 @@ def answer_batch(entries, parts, call, wait) -> None:
         )
         output["llm_requests_in_batch"] = int(stats["requests"])
         output["batch_prompt_chars"] = int(stats["prompt_chars"])
-        # Durasi total mencakup retrieval, semua percobaan API, dan waktu antrean.
-        # Latency request yang menghasilkan jawaban tetap disimpan terpisah pada
-        # response_time_seconds / seconds_llm.
+        # Total per item: retrieval + semua attempt (termasuk retry) + waktu antre.
         output["seconds_total"] = round(
             float(output.get("seconds_retrieval", 0.0) or 0.0)
             + float(metric.get("attempt_seconds_total", 0.0) or 0.0)
@@ -1003,6 +1014,7 @@ def answer_batch(entries, parts, call, wait) -> None:
             output["generation_status"] = error_text or (
                 f"error: {note or 'jawaban tidak ditemukan dalam respons batch'}"
             )
+
 
 # ============================================================
 # OUTPUT EXCEL DAN PENGGABUNGAN CHECKPOINT
