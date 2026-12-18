@@ -47,7 +47,7 @@ MAX_FAILED_BATCHES = 2
 EXCEL_CELL_LIMIT = 32_000
 
 CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
-GENERATION_PROMPT_VERSION = "ragas-90-category-batch15-v1"
+GENERATION_PROMPT_VERSION = "ragas-90-category-batch15-stream-timing-v2"
 GENERATION_MODE = f"{GENERATION_PROMPT_VERSION}-n{BATCH_SIZE}"
 
 PENDING = "__PENDING_BATCH_ANSWER__"
@@ -85,6 +85,7 @@ def question_fingerprint(row: dict[str, Any] | pd.Series) -> str:
         "category_key": clean(row.get("category_key", "")),
         "question": clean(row.get("question", "")),
         "reference": clean(row.get("reference", "")),
+        "generation_mode": clean(row.get("generation_mode", GENERATION_MODE)),
     }
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
@@ -234,6 +235,7 @@ def load_questions(
             f"{duplicates.to_string(index=False)}"
         )
 
+    result["generation_mode"] = GENERATION_MODE
     result.insert(0, "row_id", range(1, len(result) + 1))
     counts = result.groupby("category_key")["question_id"].count().to_dict()
     print(f"[INPUT] Total pertanyaan: {len(result)} | Distribusi kategori: {counts}")
@@ -358,7 +360,11 @@ def plan_resume(
             else:
                 same_topic = True
 
-            if not (same_question and same_topic):
+            same_generation_mode = (
+                clean(candidate.get("generation_mode", ""))
+                == clean(source.get("generation_mode", GENERATION_MODE))
+            )
+            if not (same_question and same_topic and same_generation_mode):
                 continue
 
             old_signature = clean(candidate.get("pipeline_signature", ""))
@@ -1066,6 +1072,9 @@ def save_excel(dataframe: pd.DataFrame, path: Path) -> None:
     summary_source["_retrieval_time_for_summary"] = pd.to_numeric(
         summary_source["seconds_retrieval"], errors="coerce"
     )
+    summary_source["_batch_request_time_for_summary"] = pd.to_numeric(
+        summary_source["batch_request_response_time_seconds"], errors="coerce"
+    ).where(successful_llm_rows)
 
     group_columns = ["category_key"]
     if "category" in summary_source.columns:
@@ -1091,6 +1100,8 @@ def save_excel(dataframe: pd.DataFrame, path: Path) -> None:
             rata_rata_retrieval_detik=("_retrieval_time_for_summary", "mean"),
             rata_rata_response_time_detik=("_response_time_for_summary", "mean"),
             maksimum_response_time_detik=("_response_time_for_summary", "max"),
+            rata_rata_durasi_request_batch_detik=("_batch_request_time_for_summary", "mean"),
+            maksimum_durasi_request_batch_detik=("_batch_request_time_for_summary", "max"),
             rata_rata_request_attempts=("llm_request_attempts", "mean"),
         )
         .reset_index()
@@ -1107,6 +1118,11 @@ def save_excel(dataframe: pd.DataFrame, path: Path) -> None:
         ),
         "maksimum_response_time_detik": (
             float(response_values.max()) if not response_values.empty else None
+        ),
+        "rata_rata_durasi_request_batch_detik": (
+            float(summary_source["_batch_request_time_for_summary"].mean())
+            if summary_source["_batch_request_time_for_summary"].notna().any()
+            else None
         ),
     }])
 
@@ -1158,6 +1174,8 @@ def save_excel(dataframe: pd.DataFrame, path: Path) -> None:
                     "rata_rata_retrieval_detik",
                     "rata_rata_response_time_detik",
                     "maksimum_response_time_detik",
+                    "rata_rata_durasi_request_batch_detik",
+                    "maksimum_durasi_request_batch_detik",
                 }
                 for column_name in duration_columns:
                     column_index = header_positions.get(column_name)
