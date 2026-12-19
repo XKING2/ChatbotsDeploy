@@ -429,7 +429,7 @@ class RetrievalPipeline:
                 group=True,
             ):
                 plan = self.understanding.analyze(
-                    question, query_embedding, chunk_probe=probe
+                    contextualized_question, query_embedding, chunk_probe=probe
                 )
                 if plan.get("scope_warning"):
                     terminal_note(
