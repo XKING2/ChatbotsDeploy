@@ -38,7 +38,7 @@ _REASON_LABELS = {
     "no_heading_candidates": "Tidak ada kandidat Heading yang ditemukan dari indeks semantic.",
     "multi_entity_intent_confirmed": "Intent perbandingan jelas dan lebih dari satu Heading berhasil dikonfirmasi.",
     "global_intent_no_dominant_service": "Pertanyaan bersifat umum; tidak ada satu layanan yang lebih dominan.",
-    "service_confirmed_by_channels": "Heading terkonfirmasi oleh minimal dua kanal pencocokan semantic.",
+    "service_confirmed_by_thresholds": "Heading melewati threshold absolut dan didukung kanal semantic lain.",
     "no_confirmed_service": "Belum ada layanan yang cukup kuat untuk dipilih secara spesifik.",
 }
 
@@ -134,15 +134,15 @@ class SemanticQueryUnderstanding:
         intent_references: Optional[Dict[str, str]] = None,
         intent_min_similarity: float = 0.55,
         intent_min_margin: float = 0.01,
-        entity_min_similarity: float = 0.30,
-        facet_min_similarity: float = 0.25,
+        entity_min_similarity: Optional[float] = None,
+        facet_min_similarity: Optional[float] = None,
         max_entities: int = 3,
         max_facets: int = 4,
         intent_cache_path: Optional[str] = None,
         rrf_k: int = 10,
         agree_rank: int = 3,
         agree_channels: int = 2,
-        dominance_gap: float = 0.03,
+        dominance_gap: Optional[float] = None,
         domain_heading_margin: Optional[float] = None,
     ):
         if embedding_fn is None:
@@ -162,21 +162,44 @@ class SemanticQueryUnderstanding:
         self.intent_references = intent_references or DEFAULT_INTENT_REFERENCES
         self.intent_min_similarity = float(intent_min_similarity)
         self.intent_min_margin = float(intent_min_margin)
+
+        # Absolute score thresholds are applied before rank fusion. A rank of #1
+        # must not make a weak semantic match look like positive evidence.
+        if entity_min_similarity is None:
+            entity_min_similarity = os.getenv("RETRIEVAL_MIN_HEADING_SCORE", "0.55")
+        if facet_min_similarity is None:
+            facet_min_similarity = os.getenv("RETRIEVAL_MIN_SUBHEADING_SCORE", "0.55")
         self.entity_min_similarity = float(entity_min_similarity)
+        self.alias_min_similarity = float(
+            os.getenv("RETRIEVAL_MIN_ALIAS_SCORE", str(self.entity_min_similarity))
+        )
         self.facet_min_similarity = float(facet_min_similarity)
+        self.chunk_min_similarity = float(
+            os.getenv("RETRIEVAL_MIN_CHUNK_SCORE", "0.55")
+        )
+        for name, value in (
+            ("RETRIEVAL_MIN_HEADING_SCORE", self.entity_min_similarity),
+            ("RETRIEVAL_MIN_ALIAS_SCORE", self.alias_min_similarity),
+            ("RETRIEVAL_MIN_SUBHEADING_SCORE", self.facet_min_similarity),
+            ("RETRIEVAL_MIN_CHUNK_SCORE", self.chunk_min_similarity),
+        ):
+            if not np.isfinite(value) or not -1.0 <= value <= 1.0:
+                raise ValueError(f"{name} harus berupa angka finite antara -1 dan 1.")
+
         self.max_entities = max(1, int(max_entities))
         self.max_facets = max(1, int(max_facets))
-        self.rrf_k = max(1, int(rrf_k))               # makin kecil, peringkat atas makin berpengaruh
-        self.agree_rank = max(1, int(agree_rank))     # "kanal setuju" = heading di peringkat <= ini
-        self.agree_channels = max(1, int(agree_channels))  # jumlah kanal yang harus setuju
-        self.dominance_gap = float(dominance_gap)      # selisih kosinus heading #1 vs #2 untuk intent global
+        self.rrf_k = max(1, int(rrf_k))
+        self.agree_rank = max(1, int(agree_rank))
+        self.agree_channels = max(1, int(agree_channels))
+
+        # One margin is used consistently for the final Heading decision.
         if domain_heading_margin is None:
-            raw_domain_margin = os.getenv("RETRIEVAL_DOMAIN_HEADING_MARGIN", "0.01").strip()
+            raw_margin = os.getenv("RETRIEVAL_MIN_HEADING_MARGIN", "0.02").strip()
             try:
-                domain_heading_margin = float(raw_domain_margin)
+                domain_heading_margin = float(raw_margin)
             except ValueError as exc:
                 raise ValueError(
-                    "RETRIEVAL_DOMAIN_HEADING_MARGIN harus berupa angka antara 0 dan 2."
+                    "RETRIEVAL_MIN_HEADING_MARGIN harus berupa angka antara 0 dan 2."
                 ) from exc
         domain_heading_margin = float(domain_heading_margin)
         if not np.isfinite(domain_heading_margin) or not 0.0 <= domain_heading_margin <= 2.0:
@@ -184,6 +207,8 @@ class SemanticQueryUnderstanding:
                 "domain_heading_margin harus berupa angka finite antara 0 dan 2."
             )
         self.domain_heading_margin = domain_heading_margin
+        # Backward-compatible attribute; both names now refer to the same gate.
+        self.dominance_gap = domain_heading_margin
 
         # Use disk cache only for the project's configured provider by default.
         # Tests/custom embedders can explicitly pass intent_cache_path.
@@ -456,84 +481,174 @@ class SemanticQueryUnderstanding:
     # ------------------------------------------------------------------
     @staticmethod
     def _channel(rows):
-        """rows = [(heading_id, cosine)] -> {heading_id: (peringkat terbaik, kedekatan 0..1)}.
+        """Build a rank channel only from rows that already passed an absolute threshold.
 
-        Kedekatan = skor relatif terhadap rentang skor di kanal itu (min-max), sehingga
-        kandidat peringkat bawah tidak menyaingi kandidat yang benar-benar menonjol.
+        rows contains (heading_id, cosine_score). RRF is used for ordering only;
+        absolute cosine thresholds decide whether a channel is admissible evidence.
         """
         best = {}
         for heading_id, score in rows:
             if heading_id and score is not None and (
-                    heading_id not in best or score > best[heading_id]):
-                best[heading_id] = score
+                heading_id not in best or score > best[heading_id]
+            ):
+                best[heading_id] = float(score)
         if not best:
             return {}
         values = list(best.values())
         low, high = min(values), max(values)
         ordered = sorted(best.items(), key=lambda pair: pair[1], reverse=True)
-        out = {}
+        output = {}
         for position, (heading_id, score) in enumerate(ordered, start=1):
             closeness = 1.0 if high - low < 1e-6 else (score - low) / (high - low)
-            out[heading_id] = (position, closeness, score)
-        return out
+            output[heading_id] = (position, closeness, score)
+        return output
 
     def rank_headings(self, query_embedding, chunk_probe=None):
-        """Heading terbaik dari TIGA kanal: heading/alias, subheading, dan chunk global.
-
-        Satu kanal (hanya kemiripan nama heading) mudah salah; tiga kanal yang setuju
-        jauh lebih andal, dan hasilnya tidak bergantung pada ambang skor tetap.
-        """
-        heading_rows, sub_rows = [], []
+        """Rank candidate Headings while keeping absolute evidence separate from RRF."""
+        heading_rows, sub_rows, chunk_rows = [], [], []
         names = {}
+        entity_best = {}
+        subheading_best = {}
+        chunk_best = {}
+
         for record in self._records["entity"]:
-            names[record["heading_id"]] = record["name"]
-            heading_rows.append((record["heading_id"],
-                                 self.cosine_similarity(query_embedding, record["embedding"])))
+            heading_id = record["heading_id"]
+            names[heading_id] = record["name"]
+            score = self.cosine_similarity(query_embedding, record["embedding"])
+            if score is None:
+                continue
+            record_type = record.get("record_type")
+            threshold = (
+                self.alias_min_similarity if record_type == "alias"
+                else self.entity_min_similarity
+            )
+            current = entity_best.get(heading_id)
+            if current is None or score > current["score"]:
+                entity_best[heading_id] = {
+                    "score": float(score),
+                    "record_type": record_type,
+                    "matched_text": record.get("matched_text"),
+                }
+            if score >= threshold:
+                heading_rows.append((heading_id, score))
+
         for record in self._records["facet"]:
-            sub_rows.append((record["heading_id"],
-                             self.cosine_similarity(query_embedding, record["embedding"])))
-        chunk_rows = [(item.get("heading_id"), item.get("score")) for item in (chunk_probe or [])
-                      if item.get("heading_id")]
+            heading_id = record["heading_id"]
+            score = self.cosine_similarity(query_embedding, record["embedding"])
+            if score is None:
+                continue
+            if heading_id not in subheading_best or score > subheading_best[heading_id]["score"]:
+                subheading_best[heading_id] = {
+                    "score": float(score),
+                    "subheading": record.get("name"),
+                    "subheading_id": record.get("subheading_id"),
+                }
+            if score >= self.facet_min_similarity:
+                sub_rows.append((heading_id, score))
+
         for item in chunk_probe or []:
-            if item.get("heading_id") and item.get("heading"):
-                names.setdefault(str(item["heading_id"]), item["heading"])
+            heading_id = str(item.get("heading_id") or "")
+            score = item.get("score")
+            if not heading_id or score is None:
+                continue
+            score = float(score)
+            names.setdefault(heading_id, item.get("heading") or heading_id)
+            current = chunk_best.get(heading_id)
+            if current is None or score > current:
+                chunk_best[heading_id] = score
+            if score >= self.chunk_min_similarity:
+                chunk_rows.append((heading_id, score))
 
         channels = {
             "heading": self._channel(heading_rows),
             "subheading": self._channel(sub_rows),
             "chunk": self._channel(chunk_rows),
         }
-        total = len(self._records.get("heading_catalog") or names)
+        heading_catalog = self._records.get("heading_catalog") or []
+        total = len(heading_catalog) or len(names)
         agree_rank = min(self.agree_rank, max(1, total // 3))
+
+        all_ids = (
+            set(entity_best)
+            | set(subheading_best)
+            | set(chunk_best)
+        )
         ranked = []
-        for heading_id in {h for votes in channels.values() for h in votes}:
-            votes = {c: v[heading_id] for c, v in channels.items() if heading_id in v}
-            weighted = sum(
+        for heading_id in all_ids:
+            votes = {
+                channel: data[heading_id]
+                for channel, data in channels.items()
+                if heading_id in data
+            }
+            channel_ranks = {name: data[0] for name, data in votes.items()}
+            channel_scores = {
+                "heading": entity_best.get(heading_id, {}).get("score"),
+                "subheading": subheading_best.get(heading_id, {}).get("score"),
+                "chunk": chunk_best.get(heading_id),
+            }
+            rrf_score = sum(
                 (0.5 + 0.5 * closeness) / (self.rrf_k + rank)
                 for rank, closeness, _ in votes.values()
             )
-            ranks = {c: rank for c, (rank, _, _) in votes.items()}
+            agreeing_channels = sum(
+                1 for rank in channel_ranks.values() if rank <= agree_rank
+            )
+            entity_record = entity_best.get(heading_id) or {}
+            similarity_values = [
+                value for value in channel_scores.values() if value is not None
+            ]
+            matched_channels = sorted(votes)
+            heading_score = channel_scores["heading"]
+            subheading_score = channel_scores["subheading"]
+            chunk_score = channel_scores["chunk"]
+
+            # A service is only eligible when its Heading/Alias score is strong
+            # AND at least one independent detail channel also passes its own
+            # absolute threshold. RRF ranking alone cannot confirm an entity.
+            has_heading_evidence = (
+                heading_score is not None
+                and heading_score >= self.entity_min_similarity
+            )
+            has_supporting_detail = (
+                (subheading_score is not None and subheading_score >= self.facet_min_similarity)
+                or (chunk_score is not None and chunk_score >= self.chunk_min_similarity)
+            )
+            heading_confirmed = (
+                has_heading_evidence
+                and has_supporting_detail
+                and agreeing_channels >= self.agree_channels
+            )
+
             ranked.append({
                 "heading_id": heading_id,
                 "heading": names.get(heading_id, heading_id),
-                "similarity": max(score for _, _, score in votes.values()),
-                # kemiripan NAMA heading saja (kanal heading/alias); dipakai untuk dominasi
-                "name_similarity": votes["heading"][2] if "heading" in votes else 0.0,
-                "rrf_score": weighted,
-                "channel_ranks": ranks,
-                "agreeing_channels": sum(1 for r in ranks.values() if r <= agree_rank),
-                "matched_by": ",".join(sorted(ranks)),
+                "similarity": max(similarity_values) if similarity_values else 0.0,
+                "name_similarity": float(heading_score or 0.0),
+                "subheading_similarity": subheading_score,
+                "chunk_similarity": chunk_score,
+                "channel_scores": channel_scores,
+                "rrf_score": float(rrf_score),
+                "channel_ranks": channel_ranks,
+                "agreeing_channels": agreeing_channels,
+                "matched_by": ",".join(matched_channels),
+                "matched_text": entity_record.get("matched_text"),
+                "matched_record_type": entity_record.get("record_type"),
+                "heading_confirmed": bool(heading_confirmed),
+                "qualified_channels": matched_channels,
             })
-        ranked.sort(key=lambda row: (-row["rrf_score"], -row["agreeing_channels"],
-                                     -row["similarity"], row["heading_id"]))
+
+        ranked.sort(
+            key=lambda row: (
+                -row["rrf_score"],
+                -row["agreeing_channels"],
+                -row["similarity"],
+                row["heading_id"],
+            )
+        )
         return ranked
 
     def _domain_evidence(self, ranked):
-        """Measure whether the best Heading is independently and clearly supported.
-
-        Channel agreement alone is insufficient: RRF can rank a weak winner first
-        even when several unrelated headings have nearly identical cosine scores.
-        """
+        """Evaluate absolute evidence and one consistent Heading margin."""
         if not ranked:
             return {
                 "domain_confident": False,
@@ -547,65 +662,68 @@ class SemanticQueryUnderstanding:
             }
 
         top = ranked[0]
-        second = ranked[1] if len(ranked) > 1 else None
+        raw_heading_scores = sorted(
+            ranked,
+            key=lambda row: float(row.get("name_similarity") or 0.0),
+            reverse=True,
+        )
+        highest_raw = raw_heading_scores[0]
+        second_raw = raw_heading_scores[1] if len(raw_heading_scores) > 1 else None
         top_name_score = float(top.get("name_similarity") or 0.0)
         second_name_score = (
-            float(second.get("name_similarity") or 0.0) if second else None
+            float(second_raw.get("name_similarity") or 0.0)
+            if second_raw else None
         )
         margin = (
             top_name_score - second_name_score
             if second_name_score is not None else None
         )
-        dominant = second is None or margin >= self.domain_heading_margin
-        confirmed = (
-            int(top.get("agreeing_channels") or 0) >= self.agree_channels
-            and float(top.get("similarity") or 0.0) >= self.entity_min_similarity
+        dominant = (
+            top["heading_id"] == highest_raw["heading_id"]
+            and (second_raw is None or margin >= self.domain_heading_margin)
         )
+        confirmed = bool(top.get("heading_confirmed"))
+
         return {
             "domain_confident": bool(confirmed and dominant),
             "top_heading": top.get("heading"),
             "top_heading_similarity": top_name_score,
             "second_heading_similarity": second_name_score,
             "heading_similarity_margin": margin,
-            "top_heading_confirmed": bool(confirmed),
+            "top_heading_confirmed": confirmed,
             "top_heading_dominant": bool(dominant),
+            "top_heading_subheading_similarity": top.get("subheading_similarity"),
+            "top_heading_chunk_similarity": top.get("chunk_similarity"),
             "domain_heading_margin": self.domain_heading_margin,
         }
 
     def _decide_scope(self, intent, ranked):
-        """Putuskan scope. Intent hanya PETUNJUK; bukti entity (nama layanan) menang.
-
-        Aturan:
-        - multi_entity: intent multi_entity yang jelas DAN >= 2 heading terkonfirmasi.
-        - global      : intent global yang jelas DAN tidak ada heading yang terkonfirmasi sekaligus dominan.
-        - specific    : Heading teratas dikonfirmasi oleh beberapa kanal DAN cukup unggul
-                        dari kandidat kedua; agreement yang seri tidak cukup untuk memilih layanan.
-        - broad       : layanan belum dapat dipastikan; jangan memaksa filter Heading.
-        """
+        """Resolve query scope; a rank winner is not confirmed without absolute evidence."""
         if not ranked:
-            return "global" if intent["intent"] == "global" else "broad", [], "no_heading_candidates"
-        confirmed = [row for row in ranked if row["agreeing_channels"] >= self.agree_channels]
+            return (
+                "global" if intent["intent"] == "global" else "broad",
+                [],
+                "no_heading_candidates",
+            )
+
+        confirmed = [row for row in ranked if row.get("heading_confirmed")]
         top_confirmed = bool(confirmed) and confirmed[0]["heading_id"] == ranked[0]["heading_id"]
-        # "Dominan": heading teratas jelas lebih kuat daripada yang kedua. Pertanyaan umum
-        # ("layanan apa saja") dekat dengan SEMUA heading sehingga tidak ada yang dominan,
-        # walaupun satu heading kebetulan berada di peringkat 1 pada beberapa kanal.
-        second = ranked[1] if len(ranked) > 1 else None
-        # Diukur dari selisih KOSINUS asli (bukan RRF berbasis peringkat, yang membesarkan
-        # selisih sekecil apa pun menjadi "dominan").
-        dominant = second is None or (ranked[0]["name_similarity"] - second["name_similarity"]) >= self.dominance_gap
+        domain_evidence = self._domain_evidence(ranked)
         clear_intent = not intent["uncertain"]
 
         if clear_intent and intent["intent"] == "multi_entity":
             multi = confirmed[: self.max_entities]
             if len(multi) >= 2:
                 return "multi_entity", multi, "multi_entity_intent_confirmed"
-        if clear_intent and intent["intent"] == "global" and not (top_confirmed and dominant):
-            return "global", [], "global_intent_no_dominant_service"
-        domain_evidence = self._domain_evidence(ranked)
-        if top_confirmed and domain_evidence["top_heading_dominant"] and (
-            ranked[0]["similarity"] >= self.entity_min_similarity
+
+        if clear_intent and intent["intent"] == "global" and not (
+            top_confirmed and domain_evidence["top_heading_dominant"]
         ):
-            return "specific", [confirmed[0]], "service_confirmed_by_channels"
+            return "global", [], "global_intent_no_dominant_service"
+
+        if top_confirmed and domain_evidence["top_heading_dominant"]:
+            return "specific", [ranked[0]], "service_confirmed_by_thresholds"
+
         return "broad", [], "no_confirmed_service"
 
     def analyze(self, question: str, query_embedding, chunk_probe=None) -> dict:
@@ -647,7 +765,7 @@ class SemanticQueryUnderstanding:
         # 2. Entity/Heading: combine three semantic evidence channels using RRF.
         with terminal_stage(
             "Pencocokan Heading dan Alias",
-            "Membandingkan pertanyaan dengan embedding nama Heading/Alias, embedding Subheading, dan Heading dari chunk probe awal. Ketiga kanal digabungkan dengan Reciprocal Rank Fusion (RRF).",
+            "Membandingkan Heading/Alias, Subheading, dan Chunk. Setiap kanal harus melewati threshold cosine absolut sebelum RRF hanya digunakan untuk mengurutkan kandidat.",
             component="SemanticQueryUnderstanding.rank_headings()",
         ):
             ranked = self.rank_headings(query_embedding, chunk_probe)
@@ -751,7 +869,9 @@ class SemanticQueryUnderstanding:
                 "intent_min_similarity": self.intent_min_similarity,
                 "intent_min_margin": self.intent_min_margin,
                 "entity_min_similarity": self.entity_min_similarity,
+                "alias_min_similarity": self.alias_min_similarity,
                 "facet_min_similarity": self.facet_min_similarity,
+                "chunk_min_similarity": self.chunk_min_similarity,
                 "rrf_k": self.rrf_k,
                 "agree_rank": self.agree_rank,
                 "agree_channels": self.agree_channels,
