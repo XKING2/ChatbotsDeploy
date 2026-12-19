@@ -34,10 +34,10 @@ class RetrievalPipeline:
         intent_min_margin: float = 0.01,
         entity_min_similarity: float = 0.30,
         facet_min_similarity: float = 0.25,
-        domain_heading_margin: float | None = None,
         intent_cache_path=None,
         retriever_options=None,
         storage_backend: str = "sqlite",
+        domain_heading_margin: float | None = None,
     ):
         if heading_collection is None and chunk_collection is None:
             storage_backend = str(storage_backend or "sqlite").strip().lower()
