@@ -250,7 +250,6 @@ def main() -> int:
     question = " ".join(args.question).strip() or DEFAULT_QUESTION
 
     try:
-        import retrival.retrieval_pipeline as pipeline_module
         from retrival.retrieval_pipeline import RetrievalPipeline
     except Exception as exc:
         print(f"[IMPORT ERROR] {type(exc).__name__}: {exc}")
@@ -420,10 +419,6 @@ def main() -> int:
     print(f"Minimum score threshold : {fmt(diagnostics.get('min_score_threshold'), 5)}")
     print(f"Best global probe score : {fmt(diagnostics.get('best_probe_score'), 5)}")
     print(f"Chunks after filtering  : {diagnostics.get('score_filtered_candidate_count', '-')}")
-    print(json.dumps(diagnostics, ensure_ascii=False, indent=2))
-
-    print_separator("CANDIDATE DIAGNOSTICS")
-    diagnostics = result.get("candidate_diagnostics") or {}
     print(json.dumps(diagnostics, ensure_ascii=False, indent=2))
 
     print_separator("FINAL STATUS & TIMINGS")
