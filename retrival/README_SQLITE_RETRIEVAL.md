@@ -15,7 +15,7 @@ Algoritma retrieval dari GitHub tetap digunakan:
 - global rescue, diversifikasi, dan pool cap;
 - cosine similarity ranking pada kandidat Chunk;
 - minimum cosine score threshold yang dapat diatur melalui `RETRIEVAL_MIN_CHUNK_SCORE`;
-- domain gate awal berbasis skor global terbaik, yang mengembalikan `out_of_domain` jika skor berada di bawah threshold.
+- domain gate dua sinyal: skor global terbaik harus melewati threshold dan intent yang tidak pasti harus didukung Heading teratas yang cukup dominan; jika tidak, pipeline mengembalikan `out_of_domain` sebelum scoped retrieval.
 
 Local cross-encoder reranker tidak lagi digunakan dalam jalur retrieval. Kandidat yang lolos threshold tetap terurut berdasarkan cosine similarity.
 
@@ -87,7 +87,10 @@ Threshold awal bersifat konfigurabel dan harus dikalibrasi kembali menggunakan d
 
 ```env
 RETRIEVAL_MIN_CHUNK_SCORE=0.30
+RETRIEVAL_DOMAIN_HEADING_MARGIN=0.01
 ```
+
+RETRIEVAL_DOMAIN_HEADING_MARGIN mengatur jarak cosine minimum antara Heading teratas dan kandidat kedua agar Heading dapat dianggap dominan. Jika intent juga tidak pasti dan tidak ada Heading dominan, pipeline menghentikan retrieval lanjutan serta tidak mengirim chunk ke LLM. Nilai 0.01 adalah nilai awal yang perlu diuji terhadap distribusi skor K1/K2/K3, bukan batas universal.
 
 ## Catatan perilaku penting
 
