@@ -553,6 +553,7 @@ class SQLiteChunkCollection(_SQLiteCollectionBase):
             "missing_or_stale_embeddings": snapshot["missing_embeddings"],
             "vector_dimensions": list(snapshot["dimensions"]),
             "embedding_models": list(snapshot["embedding_models"]),
+            "selected_embedding_model": snapshot.get("selected_embedding_model"),
         }
 
     def query(
