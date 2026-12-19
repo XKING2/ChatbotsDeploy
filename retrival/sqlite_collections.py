@@ -316,6 +316,7 @@ class SQLiteHeadingCollection(_SQLiteCollectionBase):
             "metadatas": metadatas,
             "embeddings": embeddings,
             "embedding_models": sorted(models_used),
+            "selected_embedding_model": selected_model,
         }
 
     def _choose_embedding_model(self, conn, specs) -> str | None:
@@ -412,6 +413,7 @@ class SQLiteHeadingCollection(_SQLiteCollectionBase):
             "metadata_with_valid_embeddings": with_vector,
             "metadata_missing_or_stale_embeddings": total - with_vector,
             "embedding_models": list(snapshot["embedding_models"]),
+            "selected_embedding_model": snapshot.get("selected_embedding_model"),
         }
 
 
@@ -502,6 +504,7 @@ class SQLiteChunkCollection(_SQLiteCollectionBase):
             "missing_embeddings": len(rows) - len(searchable_rows),
             "dimensions": sorted(dimensions),
             "embedding_models": sorted(models_used),
+            "selected_embedding_model": selected_model,
         }
 
     def _read_chunk_vectors(
