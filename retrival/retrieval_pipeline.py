@@ -449,6 +449,7 @@ class RetrievalPipeline:
         plan["domain_relevance"] = domain_result
         plan["raw_query_domain_status"] = raw_domain_status
         plan["contextualized_followup"] = contextualized_followup
+        plan["retrieval_query_used"] = contextualized_question
         if str(domain_result.get("status") or "").upper() == "IN_DOMAIN":
             plan["domain_status"] = "IN_DOMAIN"
             plan["domain_status_source"] = domain_result.get("source", "semantic_domain_prototypes")

@@ -198,6 +198,7 @@ class ImmigrationChatbot:
         retrieval_status = retrieval_result.get("status") or "not_found"
         status = retrieval_status
         prompt = None
+        evidence_question_used = effective_question
 
         if not found:
             terminal_note(
@@ -269,9 +270,16 @@ class ImmigrationChatbot:
                         "Memeriksa apakah isi Chunk benar-benar mendukung setiap aspek pertanyaan. Kemiripan topik saja tidak cukup untuk mengizinkan generasi.",
                         component="LLM.evidence_verifier.verify_evidence()",
                     ):
+                        t_rate_mark = time.perf_counter()
+                        self.rate_limiter.wait()
+                        t_rate_wait += time.perf_counter() - t_rate_mark
+                        evidence_question_used = (
+                            (retrieval_result.get("query_plan") or {}).get("retrieval_query_used")
+                            or effective_question
+                        )
                         t_mark = time.perf_counter()
                         evidence_verification = self.evidence_verifier(
-                            effective_question, context
+                            evidence_question_used, context
                         )
                         t_evidence = time.perf_counter() - t_mark
                         if not isinstance(evidence_verification, dict):
@@ -345,7 +353,7 @@ class ImmigrationChatbot:
                         ):
                             t_mark = time.perf_counter()
                             self.rate_limiter.wait()
-                            t_rate_wait = time.perf_counter() - t_mark
+                            t_rate_wait += time.perf_counter() - t_mark
 
                         with terminal_stage(
                             "Generasi jawaban oleh Gemini",
@@ -416,6 +424,7 @@ class ImmigrationChatbot:
             # dari retrieval. Ini mencegah found=False tetapi status='found'.
             "status": status,
             "evidence_verification": evidence_verification,
+            "evidence_question_used": evidence_question_used if evidence_verification else None,
             "llm_generation_called": llm_generation_called,
         }
 
