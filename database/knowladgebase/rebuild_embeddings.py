@@ -325,6 +325,8 @@ def create_backup(db_path: Path, backup_path: Path | None = None) -> Path:
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         backup_path = db_path.with_name(f"{db_path.stem}.pre_embedding_rebuild_{stamp}.sqlite3")
     backup_path = backup_path.expanduser().resolve()
+    if backup_path == db_path:
+        raise ValueError("Path backup tidak boleh sama dengan file database sumber.")
     if backup_path.exists():
         raise FileExistsError(f"File backup sudah ada; tidak ditimpa: {backup_path}.")
     backup_path.parent.mkdir(parents=True, exist_ok=True)
@@ -444,6 +446,12 @@ def run(args: argparse.Namespace) -> int:
     db_path = Path(args.db_path).expanduser().resolve()
     if not db_path.is_file():
         raise FileNotFoundError(f"Database tidak ditemukan: {db_path}.")
+    if args.batch_size < 1 or args.batch_size > 100:
+        raise ValueError("--batch-size harus berada pada rentang 1 sampai 100.")
+    if args.limit is not None and args.limit < 1:
+        raise ValueError("--limit harus minimal 1.")
+    if args.max_wait < 1:
+        raise ValueError("--max-wait harus minimal 1 detik.")
 
     route = get_active_route()
     model = route.get("model") if isinstance(route, dict) else getattr(route, "model", None)
@@ -484,11 +492,6 @@ def run(args: argparse.Namespace) -> int:
         print("\nDRY RUN: tidak ada request Gemini dan tidak ada perubahan database.")
         print("Jalankan ulang dengan --apply setelah memeriksa jumlah target.")
         return 0
-
-    if args.batch_size < 1 or args.batch_size > 100:
-        raise ValueError("--batch-size harus berada pada rentang 1 sampai 100.")
-    if args.limit is not None and args.limit < 1:
-        raise ValueError("--limit harus minimal 1.")
 
     backup = create_backup(db_path, Path(args.backup_path) if args.backup_path else None)
     print(f"\nBackup         : {backup}")
