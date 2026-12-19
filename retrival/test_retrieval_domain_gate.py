@@ -7,73 +7,116 @@ from retrival.retrieval_pipeline import RetrievalPipeline
 
 class EmptyHeadingCollection:
     def get(self, *, include=None, **kwargs):
-        return {
-            "ids": [],
-            "documents": [],
-            "metadatas": [],
-            "embeddings": [],
-        }
+        return {"ids": [], "documents": [], "metadatas": [], "embeddings": []}
 
 
-class LowScoreChunkCollection:
+class HighScoreChunkCollection:
     def count(self):
         return 1
 
     def query(self, *, query_embeddings, n_results, where=None, include=None, **kwargs):
         return {
-            "ids": [["C-LOW"]],
-            "documents": [["An unrelated immigration service chunk."]],
-            "metadatas": [[
-                {
-                    "heading_id": "H1",
-                    "heading": "Visa Service",
-                    "subheading_id": "S1",
-                    "subheading": "General Information",
-                }
-            ]],
-            "distances": [[0.80]],  # cosine similarity = 0.20
+            "ids": [["C-IMMIGRATION"]],
+            "documents": [["Immigration service evidence."]],
+            "metadatas": [[{
+                "heading_id": "H1",
+                "heading": "Visa Service",
+                "subheading_id": "S1",
+                "subheading": "Procedure",
+            }]],
+            "distances": [[0.20]],  # cosine score 0.80
+        }
+
+
+class StubDomainGate:
+    def __init__(self, status):
+        self.status = status
+
+    def classify(self, _embedding):
+        return {
+            "status": self.status,
+            "domain_score": 0.80 if self.status == "IN_DOMAIN" else 0.40,
+            "out_domain_score": 0.80 if self.status == "OUT_OF_DOMAIN" else 0.40,
+            "domain_margin": 0.40 if self.status == "IN_DOMAIN" else -0.40,
+            "min_domain_similarity": 0.55,
+            "min_out_domain_similarity": 0.55,
+            "min_margin": 0.03,
         }
 
 
 class RetrievalDomainGateTests(unittest.TestCase):
-    def test_low_global_score_still_runs_understanding_and_semantic_search(self):
-        pipeline = RetrievalPipeline(
+    def _make_pipeline(self, domain_status):
+        return RetrievalPipeline(
             heading_collection=EmptyHeadingCollection(),
-            chunk_collection=LowScoreChunkCollection(),
+            chunk_collection=HighScoreChunkCollection(),
             embedding_fn=lambda _question: [1.0, 0.0],
             normalizer_fn=lambda question: question,
             retriever_options={"min_score_threshold": 0.30},
+            domain_gate=StubDomainGate(domain_status),
         )
 
+    def test_clear_ood_skips_heading_ranking_but_still_runs_global_chunk_search(self):
+        pipeline = self._make_pipeline("OUT_OF_DOMAIN")
         analyze_calls = []
+        search_calls = []
         original_analyze = pipeline.understanding.analyze
+        original_search = pipeline.retriever.search
 
         def tracked_analyze(*args, **kwargs):
             analyze_calls.append(True)
             return original_analyze(*args, **kwargs)
 
-        search_calls = []
-        original_search = pipeline.retriever.search
-
         def tracked_search(*args, **kwargs):
-            search_calls.append(True)
+            search_calls.append(args[1].get("query_scope"))
             return original_search(*args, **kwargs)
 
         pipeline.understanding.analyze = tracked_analyze
         pipeline.retriever.search = tracked_search
 
-        result = pipeline.retrieve("How do I repair a laptop motherboard?")
+        result = pipeline.retrieve("Bagaimana cara memperbaiki motherboard laptop?")
 
         self.assertEqual(result["status"], "out_of_domain")
         self.assertFalse(result["found"])
         self.assertEqual(result["query_plan"]["domain_status"], "OUT_OF_DOMAIN")
-        self.assertAlmostEqual(result["query_plan"]["domain_score"], 0.20)
-        self.assertAlmostEqual(result["query_plan"]["domain_threshold"], 0.30)
-        self.assertEqual(len(analyze_calls), 1)
-        self.assertEqual(len(search_calls), 1)
+        self.assertEqual(result["query_plan"]["entities"], [])
+        self.assertEqual(result["query_plan"]["heading_ranking"], [])
+        self.assertEqual(analyze_calls, [])
+        self.assertEqual(search_calls, ["broad"])
         self.assertTrue(result["candidate_diagnostics"]["semantic_search_executed"])
-        self.assertIn("semantic_retrieval", result["timings"])
-        self.assertIn("domain_validation_after_search", result["timings"])
+        self.assertTrue(result["candidate_diagnostics"]["heading_ranking_skipped"])
+        self.assertEqual(result["candidate_diagnostics"]["final_chunk_count"], 0)
+        self.assertEqual(result["relevant_chunks"], [])
+        self.assertEqual(len(result["audit_candidates"]), 1)
+
+    def test_uncertain_domain_withholds_chunks_from_llm(self):
+        pipeline = self._make_pipeline("UNCERTAIN")
+        result = pipeline.retrieve("Pertanyaan yang domainnya belum jelas.")
+
+        self.assertEqual(result["status"], "domain_uncertain")
+        self.assertFalse(result["found"])
+        self.assertEqual(result["query_plan"]["domain_status"], "UNCERTAIN")
+        self.assertTrue(result["candidate_diagnostics"]["semantic_search_executed"])
+        self.assertEqual(result["candidate_diagnostics"]["final_chunk_count"], 0)
+        self.assertEqual(result["relevant_chunks"], [])
+        self.assertEqual(len(result["raw_results"]), 1)
+
+    def test_previous_immigration_context_bypasses_standalone_domain_gate(self):
+        pipeline = self._make_pipeline("OUT_OF_DOMAIN")
+
+        result = pipeline.retrieve(
+            "Berapa biayanya?",
+            previous_heading="PERPANJANGAN IZIN TINGGAL TERBATAS",
+            previous_question="Bagaimana cara memperpanjang KITAS?",
+            previous_context="Informasi layanan perpanjangan ITAS.",
+        )
+
+        self.assertEqual(result["status"], "found")
+        self.assertTrue(result["domain_relevant"])
+        self.assertEqual(result["query_plan"]["domain_status"], "IN_DOMAIN")
+        self.assertEqual(
+            result["query_plan"]["domain_status_source"],
+            "conversation_context",
+        )
 
 
 if __name__ == "__main__":
