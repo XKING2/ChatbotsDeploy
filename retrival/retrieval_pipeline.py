@@ -4,13 +4,12 @@ from __future__ import annotations
 import os
 import time
 
-from .reranker import LocalReranker
 from .semantic_query_understanding import SemanticQueryUnderstanding
 from .semantic_retriever import SemanticRetriever
 from util.terminal_report import terminal_debug, terminal_detail, terminal_note, terminal_section, terminal_stage
 
-# Dibaca oleh collector evaluasi (sys.modules[...].RERANK_MODE dst.)
-RERANK_MODE = os.getenv("RETRIEVAL_RERANK", "local").strip().lower()   # local | none
+# Compatibility constants for older evaluation scripts. Reranking is removed.
+RERANK_MODE = "none"
 LLM_RERANK_ENABLED = False
 LLM_RERANK_TOP_N = 0
 DEMOTE_GENERIC = os.getenv("RETRIEVAL_DEMOTE_GENERIC", "1").strip().lower() in {"1", "true", "yes"}
@@ -29,7 +28,6 @@ class RetrievalPipeline:
         chunk_collection=None,
         embedding_fn=None,
         normalizer_fn=None,
-        reranker=None,
         top_k: int = 12,
         intent_references=None,
         intent_min_similarity: float = 0.55,
@@ -87,37 +85,7 @@ class RetrievalPipeline:
             intent_cache_path=intent_cache_path,
         )
         self.retriever = SemanticRetriever(chunk_collection, top_k=top_k, **(retriever_options or {}))
-        self.reranker = reranker or LocalReranker(top_n=self.retriever.pool_cap)
         self.top_k = int(top_k)
-
-    # ----------------------------------------------------------- reranker
-    def warmup_reranker(self):
-        warmup = getattr(self.reranker, "warmup", None)
-        return warmup() if callable(warmup) else {"status": "not_supported"}
-
-    def preflight_local_reranker(self):
-        """Dipanggil collector sebelum batch: gagal di sini lebih baik daripada diam-diam fallback."""
-        if RERANK_MODE != "local":
-            return {"enabled": False, "model": ""}
-        status = self.warmup_reranker()
-        return {"enabled": True, "model": status.get("name") or status.get("status", "")}
-
-    @staticmethod
-    def _local_diagnostics(rerank, model_name):
-        status = rerank.get("status", "not_executed")
-        return {
-            "local_rerank_enabled": RERANK_MODE == "local",
-            "local_rerank_attempted": bool(rerank.get("attempted")),
-            "local_rerank_applied": bool(rerank.get("applied")),
-            "local_rerank_status": status,
-            "local_rerank_model": model_name,
-            "local_rerank_candidate_count": rerank.get("candidate_count", 0),
-            "local_rerank_ranked_candidate_count": rerank.get("model_top_n", 0) if rerank.get("applied") else 0,
-            "local_rerank_changed_position_count": rerank.get("changed_position_count", 0),
-            "local_rerank_order_changed": bool(rerank.get("changed_position_count")),
-            "local_rerank_position_changes": rerank.get("position_changes", []),
-            "local_rerank_error": rerank.get("error") or "",
-        }
 
     # ----------------------------------------------------------- hasil
     @staticmethod
@@ -141,7 +109,7 @@ class RetrievalPipeline:
             "selected_headings": list(dict.fromkeys(e.get("heading") for e in entities if e.get("heading"))),
             "heading_catalog_count": catalog.get("heading_count", 0) if catalog else 0,
             "required_facets": plan.get("facet_names") or [],
-            "domain_relevant": bool(entities or ranked),
+            "domain_relevant": bool(entities or any(item.get("type") == "chunk" for item in ranked)),
             "is_followup": False,
         }
 
@@ -274,7 +242,51 @@ class RetrievalPipeline:
             )
         timings["probe"] = clock() - mark
 
-        # 4. Pahami maksud pertanyaan dan tentukan cakupan pencarian.
+        # 4. Domain gate driven by the best global semantic chunk score.
+        # Related-but-unsupported immigration questions can still pass this
+        # gate; their answerability is assessed from the retrieved evidence.
+        mark = clock()
+        threshold = self.retriever.min_score_threshold
+        valid_probe_scores = [
+            float(item["score"])
+            for item in probe
+            if item.get("score") is not None
+        ]
+        best_probe_score = max(valid_probe_scores) if valid_probe_scores else None
+        with terminal_stage(
+            "Domain score threshold",
+            "Memeriksa skor semantic kandidat global tertinggi. Jika tidak mencapai ambang minimum, pertanyaan ditandai OUT_OF_DOMAIN dan retrieval lanjutan dihentikan.",
+            component="SemanticRetriever.probe() -> cosine score threshold",
+        ):
+            terminal_detail("Best global cosine score", best_probe_score)
+            terminal_detail("Minimum accepted score", threshold)
+            terminal_detail(
+                "Domain decision",
+                "OUT_OF_DOMAIN"
+                if best_probe_score is not None and best_probe_score < threshold
+                else "CONTINUE",
+            )
+        timings["domain_detection"] = clock() - mark
+
+        if best_probe_score is not None and best_probe_score < threshold:
+            timings["retrieval_total"] = clock() - started
+            terminal_note(
+                "Skor semantic tertinggi berada di bawah threshold. Retrieval lanjutan dan pemanggilan LLM dilewati.",
+                level="warning",
+            )
+            return self._empty(
+                "out_of_domain",
+                timings,
+                query_plan={
+                    "query_scope": "out_of_domain",
+                    "domain_status": "OUT_OF_DOMAIN",
+                    "domain_score": best_probe_score,
+                    "domain_threshold": threshold,
+                    "resolution_reason": "global_chunk_score_below_threshold",
+                },
+            )
+
+        # 5. Pahami maksud pertanyaan dan tentukan cakupan pencarian.
         mark = clock()
         try:
             with terminal_stage(
@@ -337,47 +349,18 @@ class RetrievalPipeline:
             )
         timings["semantic_retrieval"] = clock() - mark
 
-        # 6. Susun ulang kandidat dengan cross-encoder lokal.
+        # 7. Candidates are cosine-ranked and threshold-filtered by SemanticRetriever.search().
         mark = clock()
         with terminal_stage(
-            "Local cross-encoder reranking",
-            "Cross-encoder lokal membaca pasangan pertanyaan dan isi setiap kandidat, lalu menata ulang urutan supaya chunk yang paling menjawab pertanyaan berada di atas.",
-            component="LocalReranker.rank() -> local_reranker.local_rerank()",
+            "Ranking semantic dan score threshold",
+            "Menggunakan urutan cosine similarity dari SQLite. Chunk di bawah minimum score sudah dikeluarkan di SemanticRetriever.search(); tidak ada model cross-encoder tambahan.",
+            component="SemanticRetriever.search() -> cosine ranking + minimum score",
         ):
-            terminal_detail("Kandidat sebelum reranking", len(chunks))
-            if RERANK_MODE == "local":
-                terminal_detail("Mode reranking", "Cross-encoder lokal aktif")
-                ranked_chunks, rerank = self.reranker.rank(question, chunks)
-                try:
-                    from .local_reranker import MODEL_NAME
-                    reranker_name = MODEL_NAME
-                except Exception:
-                    reranker_name = "Cross-Encoder lokal"
-                terminal_detail("Metode", reranker_name)
-                terminal_detail("Kandidat yang dinilai", rerank.get("candidate_count", len(chunks)))
-                terminal_detail("Status cross-encoder", {
-                    "success": "Berhasil diterapkan",
-                    "skipped_insufficient_candidates": "Dilewati karena kandidat kurang dari dua",
-                    "error": "Gagal; urutan semantic awal dipertahankan",
-                }.get(rerank.get("status"), rerank.get("status")))
-                terminal_debug("Status cross-encoder teknis", rerank.get("status"))
-                terminal_debug("Perubahan posisi kandidat", rerank.get("position_changes"))
-                if rerank.get("applied"):
-                    terminal_detail("Urutan berubah", rerank.get("changed_position_count", 0))
-                elif rerank.get("status") == "skipped_insufficient_candidates":
-                    terminal_note("Kandidat terlalu sedikit; pengurutan ulang tidak diperlukan.")
-                elif rerank.get("error"):
-                    terminal_note(
-                        "Pengurutan ulang mengalami kendala; urutan pencarian semantik tetap digunakan.",
-                        level="warning",
-                    )
-            else:
-                ranked_chunks = chunks
-                rerank = {"status": "disabled", "candidate_count": len(chunks)}
-                terminal_detail("Metode", "Pengurutan ulang dinonaktifkan")
-        timings["reranking"] = clock() - mark
-        if rerank.get("error"):
-            errors.append(f"local_rerank: {rerank['error']}")
+            ranked_chunks = self._demote_generic(chunks, plan)
+            terminal_detail("Minimum cosine score", self.retriever.min_score_threshold)
+            terminal_detail("Chunk lolos threshold", len(ranked_chunks))
+            terminal_detail("Urutan kandidat", "Cosine similarity tertinggi ke terendah")
+        timings["score_filtering"] = clock() - mark
 
         # 7. FAQ/informasi umum diturunkan bila layanan spesifik sudah terkonfirmasi.
         with terminal_stage(
@@ -391,12 +374,12 @@ class RetrievalPipeline:
                 terminal_detail("Penyesuaian hasil", "Informasi umum ditempatkan setelah layanan spesifik")
             remaining = max(0, requested_top_k - len(catalog_items))
             ranked = catalog_items[:requested_top_k] + ranked_chunks[:remaining]
-            context = self._context(plan, ranked)
-            found = bool(ranked)
-
             selected_chunks = [
                 item for item in ranked if item.get("type") == "chunk"
             ]
+            context = self._context(plan, ranked)
+            # A synthetic heading catalog is metadata, not evidence.
+            found = bool(selected_chunks)
             terminal_detail("Potongan informasi terpilih", len(selected_chunks))
             terminal_debug("Diagnostik kandidat", {
                 "probe_count": len(probe),
@@ -427,8 +410,8 @@ class RetrievalPipeline:
                     location = f"{location} ({', '.join(extra)})" if location else ", ".join(extra)
                 if location:
                     terminal_detail(f"Bukti teratas #{index}", location)
-            if not selected_chunks and not catalog_items:
-                terminal_note("Tidak ada potongan informasi yang dapat digunakan.", level="warning")
+            if not selected_chunks:
+                terminal_note("Tidak ada chunk yang memenuhi minimum cosine score.", level="warning")
 
         timings["retrieval_total"] = clock() - started
 
@@ -454,12 +437,15 @@ class RetrievalPipeline:
             "final_chunk_count": sum(1 for i in ranked if i.get("type") == "chunk"),
             "intent_cache": plan.get("intent_cache"),
             "thresholds": plan.get("thresholds"),
+            "min_score_threshold": self.retriever.min_score_threshold,
+            "best_probe_score": best_probe_score,
+            "probe_below_threshold_count": sum(
+                1 for item in probe
+                if item.get("score") is not None
+                and float(item["score"]) < self.retriever.min_score_threshold
+            ),
+            "score_filtered_candidate_count": len(chunks),
         }
-        model_name = ""
-        try:
-            from .local_reranker import MODEL_NAME as model_name
-        except Exception:
-            pass
         best_chunk = next((i for i in ranked if i.get("type") == "chunk"), None)
         return {
             "found": found, "status": "found" if found else "not_found",
@@ -469,7 +455,5 @@ class RetrievalPipeline:
             "relevant_chunks": ranked, "results": ranked, "top3": ranked[:3],
             "best_candidate": best_chunk or (ranked[0] if ranked else None),
             "raw_results": candidates, "search_errors": errors, "timings": timings,
-            "rerank_diagnostics": rerank,
-            "local_rerank_diagnostics": self._local_diagnostics(rerank, model_name),
             "candidate_diagnostics": diagnostics,
         }
