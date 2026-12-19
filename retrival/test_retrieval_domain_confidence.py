@@ -159,6 +159,7 @@ class RetrievalDomainConfidenceTests(unittest.TestCase):
         self.assertEqual(result["relevant_chunks"], [])
         self.assertIn("semantic_retrieval", result["timings"])
         self.assertIn("domain_validation_after_search", result["timings"])
+        self.assertIn("retrieval_total", result["timings"])
 
     def test_follow_up_with_previous_immigration_context_is_not_rejected_as_ood(self):
         pipeline = self._make_pipeline()
