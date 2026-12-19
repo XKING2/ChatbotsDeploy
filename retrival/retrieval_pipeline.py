@@ -410,6 +410,7 @@ class RetrievalPipeline:
             terminal_detail("Skor chunk global tertinggi", best_probe_score)
             terminal_detail("Gap Heading teratas", plan.get("heading_similarity_margin"))
 
+            timings["retrieval_total"] = clock() - started
             diagnostics = {
                 "query_scope": "out_of_domain",
                 "resolved_scope_before_domain_gate": original_scope,
