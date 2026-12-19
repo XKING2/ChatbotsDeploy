@@ -271,52 +271,18 @@ class RetrievalPipeline:
         best_probe_score = max(valid_probe_scores) if valid_probe_scores else None
         with terminal_stage(
             "Domain score threshold",
-            "Memeriksa skor semantic kandidat global tertinggi. Jika tidak mencapai ambang minimum, pertanyaan ditandai OUT_OF_DOMAIN dan retrieval lanjutan dihentikan.",
+            "Mencatat skor probe global sebagai sinyal awal. Keputusan domain final dilakukan setelah SemanticRetriever.search() selesai, agar pencarian semantic utama selalu berjalan.",
             component="SemanticRetriever.probe() -> cosine score threshold",
         ):
             terminal_detail("Best global cosine score", best_probe_score)
             terminal_detail("Minimum accepted score", threshold)
             terminal_detail(
                 "Domain decision",
-                "OUT_OF_DOMAIN"
+                "SCORE_BELOW_THRESHOLD - CONTINUE_TO_SEMANTIC_SEARCH"
                 if best_probe_score is not None and best_probe_score < threshold
-                else "CONTINUE",
+                else "CONTINUE_TO_SEMANTIC_SEARCH",
             )
         timings["domain_detection"] = clock() - mark
-
-        if (
-            best_probe_score is not None
-            and best_probe_score < threshold
-            and not has_previous_conversation_context
-        ):
-            timings["retrieval_total"] = clock() - started
-            terminal_note(
-                "Skor semantic tertinggi berada di bawah threshold. Retrieval lanjutan dan pemanggilan LLM dilewati.",
-                level="warning",
-            )
-            return self._empty(
-                "out_of_domain",
-                timings,
-                query_plan={
-                    "query_scope": "out_of_domain",
-                    "domain_status": "OUT_OF_DOMAIN",
-                    "domain_score": best_probe_score,
-                    "domain_threshold": threshold,
-                    "resolution_reason": "global_chunk_score_below_threshold",
-                },
-                candidate_diagnostics={
-                    "query_scope": "out_of_domain",
-                    "min_score_threshold": threshold,
-                    "best_probe_score": best_probe_score,
-                    "probe_count": len(probe),
-                    "probe_below_threshold_count": len(probe),
-                    "candidate_count": 0,
-                    "score_filtered_candidate_count": 0,
-                    "final_relevant_chunk_count": 0,
-                    "final_chunk_count": 0,
-                    "domain_rejection_reason": "global_chunk_score_below_threshold",
-                },
-            )
 
         # 5. Pahami maksud pertanyaan dan tentukan cakupan pencarian.
         mark = clock()
@@ -351,65 +317,6 @@ class RetrievalPipeline:
             bool(plan.get("uncertain_intent"))
             and plan.get("predicted_intent") != "global"
         )
-        if (
-            uncertain_non_global_intent
-            and not plan.get("domain_confident", False)
-            and not has_previous_conversation_context
-        ):
-            original_scope = plan.get("query_scope")
-            plan = dict(plan)
-            plan.update({
-                "query_scope": "out_of_domain",
-                "domain_status": "OUT_OF_DOMAIN",
-                "domain_rejection_reason": "uncertain_intent_without_dominant_heading",
-                "resolved_scope_before_domain_gate": original_scope,
-                "domain_score": best_probe_score,
-                "domain_threshold": threshold,
-            })
-            timings["retrieval_total"] = clock() - started
-            terminal_note(
-                "Intent belum meyakinkan dan tidak ada Heading yang dominan. "
-                "Sistem menghentikan retrieval agar chunk yang tidak terkait tidak dikirim ke LLM.",
-                level="warning",
-            )
-            terminal_detail("Status domain", "OUT_OF_DOMAIN - bukti Heading belum cukup kuat")
-            terminal_detail("Skor chunk global tertinggi", best_probe_score)
-            terminal_detail("Gap Heading teratas", plan.get("heading_similarity_margin"))
-            diagnostics = {
-                "query_scope": "out_of_domain",
-                "resolved_scope_before_domain_gate": original_scope,
-                "resolution_reason": plan.get("resolution_reason"),
-                "predicted_intent": plan.get("predicted_intent"),
-                "intent_similarity": plan.get("intent_similarity"),
-                "intent_margin": plan.get("intent_margin"),
-                "uncertain_intent": plan.get("uncertain_intent"),
-                "domain_confident": plan.get("domain_confident"),
-                "top_heading": plan.get("top_heading"),
-                "top_heading_similarity": plan.get("top_heading_similarity"),
-                "second_heading_similarity": plan.get("second_heading_similarity"),
-                "heading_similarity_margin": plan.get("heading_similarity_margin"),
-                "domain_heading_margin": plan.get("domain_heading_margin"),
-                "min_score_threshold": threshold,
-                "best_probe_score": best_probe_score,
-                "probe_count": len(probe),
-                "probe_below_threshold_count": sum(
-                    1 for item in probe
-                    if item.get("score") is not None
-                    and float(item["score"]) < threshold
-                ),
-                "candidate_count": 0,
-                "score_filtered_candidate_count": 0,
-                "final_relevant_chunk_count": 0,
-                "final_chunk_count": 0,
-                "domain_rejection_reason": plan.get("domain_rejection_reason"),
-            }
-            return self._empty(
-                "out_of_domain",
-                timings,
-                query_plan=plan,
-                candidate_diagnostics=diagnostics,
-            )
-
         # 6. Ambil kandidat sesuai cakupan yang telah dipilih.
         mark = clock()
         try:
@@ -459,6 +366,92 @@ class RetrievalPipeline:
             terminal_detail("Chunk lolos threshold", len(ranked_chunks))
             terminal_detail("Urutan kandidat", "Cosine similarity tertinggi ke terendah")
         timings["score_filtering"] = clock() - mark
+
+        # 7b. Final domain decision AFTER the core semantic chunk search.
+        # SemanticRetriever.search() must run even when the probe/intent signals
+        # are weak; its filtered candidates remain available for audit below.
+        domain_rejection_reason = None
+        if not has_previous_conversation_context:
+            if (
+                best_probe_score is not None
+                and best_probe_score < threshold
+                and not ranked_chunks
+            ):
+                domain_rejection_reason = "global_chunk_score_below_threshold"
+            elif (
+                uncertain_non_global_intent
+                and not plan.get("domain_confident", False)
+            ):
+                domain_rejection_reason = "uncertain_intent_without_dominant_heading"
+
+        if domain_rejection_reason:
+            original_scope = plan.get("query_scope")
+            plan = dict(plan)
+            plan.update({
+                "query_scope": "out_of_domain",
+                "domain_status": "OUT_OF_DOMAIN",
+                "domain_rejection_reason": domain_rejection_reason,
+                "resolved_scope_before_domain_gate": original_scope,
+                "domain_score": best_probe_score,
+                "domain_threshold": threshold,
+                "semantic_search_executed": True,
+                "semantic_search_candidate_count": len(ranked_chunks),
+            })
+            timings["domain_validation_after_search"] = clock() - started - sum(
+                value for key, value in timings.items()
+                if key not in {"retrieval_total", "domain_validation_after_search"}
+            )
+            terminal_note(
+                "Semantic search sudah dijalankan. Hasil kandidat ditahan dari LLM "
+                "karena pemeriksaan domain tidak memperoleh bukti yang cukup kuat.",
+                level="warning",
+            )
+            terminal_detail("Status domain", "OUT_OF_DOMAIN - setelah semantic search")
+            terminal_detail("Alasan penolakan", domain_rejection_reason)
+            terminal_detail("Kandidat semantic setelah threshold", len(ranked_chunks))
+            terminal_detail("Skor chunk global tertinggi", best_probe_score)
+            terminal_detail("Gap Heading teratas", plan.get("heading_similarity_margin"))
+
+            diagnostics = {
+                "query_scope": "out_of_domain",
+                "resolved_scope_before_domain_gate": original_scope,
+                "resolution_reason": plan.get("resolution_reason"),
+                "predicted_intent": plan.get("predicted_intent"),
+                "intent_similarity": plan.get("intent_similarity"),
+                "intent_margin": plan.get("intent_margin"),
+                "uncertain_intent": plan.get("uncertain_intent"),
+                "domain_confident": plan.get("domain_confident"),
+                "top_heading": plan.get("top_heading"),
+                "top_heading_similarity": plan.get("top_heading_similarity"),
+                "second_heading_similarity": plan.get("second_heading_similarity"),
+                "heading_similarity_margin": plan.get("heading_similarity_margin"),
+                "domain_heading_margin": plan.get("domain_heading_margin"),
+                "min_score_threshold": threshold,
+                "best_probe_score": best_probe_score,
+                "probe_count": len(probe),
+                "probe_below_threshold_count": sum(
+                    1 for item in probe
+                    if item.get("score") is not None
+                    and float(item["score"]) < threshold
+                ),
+                "candidate_count": len(chunks),
+                "score_filtered_candidate_count": len(ranked_chunks),
+                "semantic_search_executed": True,
+                "semantic_search_candidate_count": len(ranked_chunks),
+                "final_relevant_chunk_count": 0,
+                "final_chunk_count": 0,
+                "rejected_candidate_count": len(ranked_chunks),
+                "domain_rejection_reason": domain_rejection_reason,
+            }
+            rejected = self._empty(
+                "out_of_domain",
+                timings,
+                query_plan=plan,
+                candidate_diagnostics=diagnostics,
+            )
+            rejected["raw_results"] = candidates
+            rejected["retrieval_found"] = bool(ranked_chunks)
+            return rejected
 
         # 8. FAQ/informasi umum diturunkan bila layanan spesifik sudah terkonfirmasi.
         with terminal_stage(
