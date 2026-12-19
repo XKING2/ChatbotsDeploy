@@ -288,6 +288,18 @@ class RetrievalPipeline:
                     "domain_threshold": threshold,
                     "resolution_reason": "global_chunk_score_below_threshold",
                 },
+                candidate_diagnostics={
+                    "query_scope": "out_of_domain",
+                    "min_score_threshold": threshold,
+                    "best_probe_score": best_probe_score,
+                    "probe_count": len(probe),
+                    "probe_below_threshold_count": len(probe),
+                    "candidate_count": 0,
+                    "score_filtered_candidate_count": 0,
+                    "final_relevant_chunk_count": 0,
+                    "final_chunk_count": 0,
+                    "domain_rejection_reason": "global_chunk_score_below_threshold",
+                },
             )
 
         # 5. Pahami maksud pertanyaan dan tentukan cakupan pencarian.
@@ -360,7 +372,14 @@ class RetrievalPipeline:
                 "min_score_threshold": threshold,
                 "best_probe_score": best_probe_score,
                 "probe_count": len(probe),
+                "probe_below_threshold_count": sum(
+                    1 for item in probe
+                    if item.get("score") is not None
+                    and float(item["score"]) < threshold
+                ),
                 "candidate_count": 0,
+                "score_filtered_candidate_count": 0,
+                "final_relevant_chunk_count": 0,
                 "final_chunk_count": 0,
                 "domain_rejection_reason": plan.get("domain_rejection_reason"),
             }
