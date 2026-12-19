@@ -150,13 +150,6 @@ def print_chunk_list(title: str, items: list[dict], limit: int = 12) -> None:
             f"| retrieval_rank={item.get('retrieval_rank', '-')} "
             f"| role={item.get('selection_role', item.get('type', '-'))}"
         )
-        rerank_score = item.get("local_rerank_score")
-        rerank_position = item.get("local_rerank_position")
-        if rerank_score is not None or rerank_position is not None:
-            print(
-                f"    rerank_score={fmt(rerank_score, 5)} "
-                f"| rerank_position={rerank_position}"
-            )
         print(f"    id           : {item.get('id')}")
         print(f"    heading      : {clip(item.get('heading'), 110)}")
         print(f"    heading_id   : {item.get('heading_id')}")
@@ -232,11 +225,6 @@ def main() -> int:
     )
     parser.add_argument("--top-k", type=int, default=12)
     parser.add_argument(
-        "--no-rerank",
-        action="store_true",
-        help="Nonaktifkan reranker melalui RETRIEVAL_RERANK=none sebelum pipeline di-import.",
-    )
-    parser.add_argument(
         "--show-probe",
         type=int,
         default=12,
@@ -261,11 +249,6 @@ def main() -> int:
 
     question = " ".join(args.question).strip() or DEFAULT_QUESTION
 
-    # Harus diset SEBELUM retrieval_pipeline di-import karena RERANK_MODE
-    # dibaca sebagai konstanta modul saat import.
-    if args.no_rerank:
-        os.environ["RETRIEVAL_RERANK"] = "none"
-
     try:
         import retrival.retrieval_pipeline as pipeline_module
         from retrival.retrieval_pipeline import RetrievalPipeline
@@ -279,7 +262,7 @@ def main() -> int:
     print_separator("RETRIEVAL V2 FIXED — SINGLE QUESTION DIAGNOSTIC")
     print(f"Question          : {question}")
     print(f"Requested top-k   : {args.top_k}")
-    print(f"Reranker mode     : {pipeline_module.RERANK_MODE}")
+    print(f"Minimum score     : {os.getenv('RETRIEVAL_MIN_CHUNK_SCORE', '0.30')}")
 
     try:
         pipeline = RetrievalPipeline(top_k=args.top_k, storage_backend="sqlite")
@@ -397,7 +380,7 @@ def main() -> int:
     candidates = result.get("raw_results") or []
     relevant = result.get("relevant_chunks") or []
     print_chunk_list(
-        "RAW RETRIEVAL CANDIDATES — BEFORE RERANK",
+        "SEMANTIC CANDIDATES — AFTER SCORE THRESHOLD",
         candidates,
         limit=max(args.top_k * 2, args.show_probe),
     )
@@ -426,17 +409,18 @@ def main() -> int:
         print(f"ID         : {best.get('id')}")
         print(f"Type       : {best.get('type', 'chunk')}")
         print(f"Score      : {fmt(best.get('score'), 6)}")
-        print(f"Rerank     : {fmt(best.get('local_rerank_score'), 6)}")
         print(f"Heading    : {best.get('heading')}")
         print(f"Subheading : {best.get('subheading')}")
         print(f"Content    : {clip(best.get('content'), 600)}")
     else:
         print("Tidak ada best candidate.")
 
-    print_separator("RERANK DIAGNOSTICS")
-    print(json.dumps(result.get("rerank_diagnostics") or {}, ensure_ascii=False, indent=2))
-    print("\nLOCAL RERANK DIAGNOSTICS")
-    print(json.dumps(result.get("local_rerank_diagnostics") or {}, ensure_ascii=False, indent=2))
+    print_separator("SCORE THRESHOLD DIAGNOSTICS")
+    diagnostics = result.get("candidate_diagnostics") or {}
+    print(f"Minimum score threshold : {fmt(diagnostics.get('min_score_threshold'), 5)}")
+    print(f"Best global probe score : {fmt(diagnostics.get('best_probe_score'), 5)}")
+    print(f"Chunks after filtering  : {diagnostics.get('score_filtered_candidate_count', '-')}")
+    print(json.dumps(diagnostics, ensure_ascii=False, indent=2))
 
     print_separator("CANDIDATE DIAGNOSTICS")
     diagnostics = result.get("candidate_diagnostics") or {}
@@ -454,7 +438,7 @@ def main() -> int:
 
     print_separator("END — ONE QUESTION TEST")
     print("Simpan/copy output ini untuk audit query ini sebelum lanjut ke pertanyaan berikutnya.")
-    return 0 if result.get("status") in {"found", "not_found"} else 6
+    return 0 if result.get("status") in {"found", "not_found", "out_of_domain"} else 6
 
 
 if __name__ == "__main__":
