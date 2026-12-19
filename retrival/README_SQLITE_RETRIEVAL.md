@@ -23,9 +23,11 @@ Local cross-encoder reranker tidak lagi digunakan dalam jalur retrieval. Kandida
 
 Salin folder `retrival` dari ZIP ke root proyek (gabungkan dengan folder `retrival` yang sudah ada):
 
+- `retrival/domain_relevance.py` — semantic domain gate independen dengan prototype in-domain dan out-of-domain.
 - `retrival/sqlite_collections.py` — adapter SQLite dengan interface `get/count/query` yang dipakai kode Retrieval V2.
-- `retrival/check_sqlite_index.py` — pemeriksaan read-only kelengkapan vector dan index.
-- `retrival/test_sqlite_collections.py` — unit test adapter menggunakan database sementara.
+- `retrival/check_sqlite_index.py` — pemeriksaan read-only kelengkapan vector, konsistensi model, dan index.
+- `retrival/test_domain_relevance.py` — unit test domain prototype classification.
+- `retrival/test_sqlite_collections.py` — unit test adapter menggunakan database sementara, termasuk pencegahan campur model vector.
 - `retrival/apply_sqlite_backend.py` — pemeriksa dan penerap perubahan source yang aman.
 
 ## Penerapan
@@ -72,8 +74,8 @@ Task type kosong (`""`) mempertahankan format vector yang dipakai migrasi dan in
 ## Validasi setelah penerapan
 
 ```powershell
-python -m py_compile retrival\sqlite_collections.py retrival\apply_sqlite_backend.py retrival\retrieval_pipeline.py retrival\semantic_query_understanding.py retrival\semantic_retriever.py userquery\query_embedding.py database\embedding.py
-python -m unittest retrival.test_apply_sqlite_backend retrival.test_sqlite_collections retrival.test_semantic_retriever retrival.test_retrieval_domain_gate retrival.test_retrieval_domain_confidence -v
+python -m py_compile retrival\domain_relevance.py retrival\sqlite_collections.py retrival\apply_sqlite_backend.py retrival\retrieval_pipeline.py retrival\semantic_query_understanding.py retrival\semantic_retriever.py retrival\test_retrieval_v2.py userquery\query_embedding.py database\embedding.py
+python -m unittest retrival.test_apply_sqlite_backend retrival.test_sqlite_collections retrival.test_semantic_retriever retrival.test_domain_relevance retrival.test_retrieval_domain_gate retrival.test_retrieval_domain_confidence -v
 python -m retrival.check_sqlite_index
 ```
 
