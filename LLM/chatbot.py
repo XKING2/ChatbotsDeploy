@@ -306,10 +306,11 @@ class ImmigrationChatbot:
                     answer = SEARCH_ERROR_MESSAGE
                     retrieval_result["found"] = False
                     retrieval_result["status"] = "evidence_check_error"
-                    retrieval_result["evidence_verification"] = {
+                    evidence_verification = {
                         "decision": "VERIFICATION_ERROR",
                         "error": f"{type(exc).__name__}: {exc}",
                     }
+                    retrieval_result["evidence_verification"] = evidence_verification
                     terminal_note(
                         "Pemeriksaan kecukupan bukti gagal. Sistem memilih tidak membuat jawaban agar tidak berisiko mengarang informasi.",
                         level="error",
