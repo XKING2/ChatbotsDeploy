@@ -211,7 +211,7 @@ class RetrievalPipeline:
 
         terminal_section(
             "Retrieval & Semantic Understanding",
-            "Kelompok ini mencari kandidat dari Knowledge Base, memahami intent secara semantic, menentukan Heading/Subheading, mengambil chunk, melakukan reranking, dan memilih bukti.",
+            "Kelompok ini memeriksa skor domain, memahami intent secara semantic, menentukan Heading/Subheading, mengambil chunk, lalu menyaring dan mengurutkan kandidat berdasarkan cosine similarity.",
         )
 
         # 3. Probe global: pencarian awal tanpa membatasi heading.
@@ -312,7 +312,7 @@ class RetrievalPipeline:
             )
         timings["query_understanding"] = clock() - mark
 
-        # 5. Ambil kandidat sesuai cakupan yang telah dipilih.
+        # 6. Ambil kandidat sesuai cakupan yang telah dipilih.
         mark = clock()
         try:
             with terminal_stage(
@@ -362,7 +362,7 @@ class RetrievalPipeline:
             terminal_detail("Urutan kandidat", "Cosine similarity tertinggi ke terendah")
         timings["score_filtering"] = clock() - mark
 
-        # 7. FAQ/informasi umum diturunkan bila layanan spesifik sudah terkonfirmasi.
+        # 8. FAQ/informasi umum diturunkan bila layanan spesifik sudah terkonfirmasi.
         with terminal_stage(
             "Seleksi bukti dan provenance",
             "Sistem menetapkan chunk akhir, menerapkan batas jumlah hasil, serta mempertahankan asal dokumen, Heading, Subheading, nomor chunk, dan halaman.",
