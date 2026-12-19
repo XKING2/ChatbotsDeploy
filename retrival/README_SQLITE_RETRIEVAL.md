@@ -15,7 +15,7 @@ Algoritma retrieval dari GitHub tetap digunakan:
 - global rescue, diversifikasi, dan pool cap;
 - cosine similarity ranking pada kandidat Chunk;
 - minimum cosine score threshold yang dapat diatur melalui `RETRIEVAL_MIN_CHUNK_SCORE`;
-- domain gate awal berbasis skor global terbaik, yang mengembalikan `out_of_domain` jika skor berada di bawah threshold.
+- domain gate dua sinyal yang dievaluasi setelah `SemanticRetriever.search()` selesai: skor global dan keyakinan intent/Heading menentukan apakah kandidat hasil pencarian layak diteruskan ke LLM.
 
 Local cross-encoder reranker tidak lagi digunakan dalam jalur retrieval. Kandidat yang lolos threshold tetap terurut berdasarkan cosine similarity.
 
@@ -73,7 +73,7 @@ Task type kosong (`""`) mempertahankan format vector yang dipakai migrasi dan in
 
 ```powershell
 python -m py_compile retrival\sqlite_collections.py retrival\apply_sqlite_backend.py retrival\retrieval_pipeline.py retrival\semantic_query_understanding.py retrival\semantic_retriever.py userquery\query_embedding.py database\embedding.py
-python -m unittest retrival.test_apply_sqlite_backend retrival.test_sqlite_collections retrival.test_semantic_retriever -v
+python -m unittest retrival.test_apply_sqlite_backend retrival.test_sqlite_collections retrival.test_semantic_retriever retrival.test_retrieval_domain_gate retrival.test_retrieval_domain_confidence -v
 python -m retrival.check_sqlite_index
 ```
 
@@ -87,7 +87,10 @@ Threshold awal bersifat konfigurabel dan harus dikalibrasi kembali menggunakan d
 
 ```env
 RETRIEVAL_MIN_CHUNK_SCORE=0.30
+RETRIEVAL_DOMAIN_HEADING_MARGIN=0.01
 ```
+
+RETRIEVAL_DOMAIN_HEADING_MARGIN mengatur jarak cosine minimum antara Heading teratas dan kandidat kedua agar Heading dapat dianggap dominan. `SemanticRetriever.search()` tetap dijalankan terlebih dahulu untuk setiap pertanyaan valid. Setelah hasil semantic search dan score filtering tersedia, pipeline dapat menahan kandidat dan mengembalikan `out_of_domain` bila intent tidak pasti dan tidak ada Heading dominan. Kandidat tetap tersedia pada `raw_results` dan `candidate_diagnostics` untuk audit, tetapi tidak diteruskan ke LLM. Nilai 0.01 adalah nilai awal yang perlu diuji terhadap distribusi skor K1/K2/K3, bukan batas universal.
 
 ## Catatan perilaku penting
 
@@ -98,5 +101,5 @@ RETRIEVAL_MIN_CHUNK_SCORE=0.30
 - `check_sqlite_index` bersifat read-only terhadap konten Knowledge Base. Script ini tidak membuat atau mengubah database Knowledge Base.
 - Adapter tidak membuat database alternatif dan tidak menulis ke `knowledge_base.sqlite3`.
 - Chroma masih dapat dipakai secara eksplisit untuk diagnosis dengan `RetrievalPipeline(storage_backend="chroma")`, tetapi default aplikasi berubah ke SQLite.
-- Skor di bawah `RETRIEVAL_MIN_CHUNK_SCORE` dikeluarkan langsung oleh `SemanticRetriever.search()`. Jika skor global terbaik berada di bawah threshold, pipeline mengembalikan `out_of_domain`; chatbot memakai respons fallback dan melewati LLM.
+- Skor di bawah `RETRIEVAL_MIN_CHUNK_SCORE` dikeluarkan langsung oleh `SemanticRetriever.search()`. Pencarian semantic utama tetap dijalankan sebelum keputusan domain final; bila tidak ada chunk yang lolos dan probe global juga di bawah threshold, pipeline mengembalikan `out_of_domain`. Jika sinyal intent dan Heading sama-sama tidak meyakinkan, kandidat hasil search juga ditahan dari LLM setelah proses search selesai.
 - Threshold skor adalah heuristik kemiripan, bukan bukti kecukupan jawaban. Pertanyaan near-OOD yang mirip SOP masih dapat lolos threshold dan tetap harus dinilai berdasarkan dukungan konteks.

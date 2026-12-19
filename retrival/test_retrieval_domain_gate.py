@@ -36,7 +36,7 @@ class LowScoreChunkCollection:
 
 
 class RetrievalDomainGateTests(unittest.TestCase):
-    def test_low_global_score_returns_out_of_domain_before_query_understanding(self):
+    def test_low_global_score_still_runs_understanding_and_semantic_search(self):
         pipeline = RetrievalPipeline(
             heading_collection=EmptyHeadingCollection(),
             chunk_collection=LowScoreChunkCollection(),
@@ -45,10 +45,22 @@ class RetrievalDomainGateTests(unittest.TestCase):
             retriever_options={"min_score_threshold": 0.30},
         )
 
-        def should_not_run(*_args, **_kwargs):
-            raise AssertionError("Semantic query understanding must be skipped for OOD.")
+        analyze_calls = []
+        original_analyze = pipeline.understanding.analyze
 
-        pipeline.understanding.analyze = should_not_run
+        def tracked_analyze(*args, **kwargs):
+            analyze_calls.append(True)
+            return original_analyze(*args, **kwargs)
+
+        search_calls = []
+        original_search = pipeline.retriever.search
+
+        def tracked_search(*args, **kwargs):
+            search_calls.append(True)
+            return original_search(*args, **kwargs)
+
+        pipeline.understanding.analyze = tracked_analyze
+        pipeline.retriever.search = tracked_search
 
         result = pipeline.retrieve("How do I repair a laptop motherboard?")
 
@@ -57,7 +69,11 @@ class RetrievalDomainGateTests(unittest.TestCase):
         self.assertEqual(result["query_plan"]["domain_status"], "OUT_OF_DOMAIN")
         self.assertAlmostEqual(result["query_plan"]["domain_score"], 0.20)
         self.assertAlmostEqual(result["query_plan"]["domain_threshold"], 0.30)
-        self.assertIn("domain_detection", result["timings"])
+        self.assertEqual(len(analyze_calls), 1)
+        self.assertEqual(len(search_calls), 1)
+        self.assertTrue(result["candidate_diagnostics"]["semantic_search_executed"])
+        self.assertIn("semantic_retrieval", result["timings"])
+        self.assertIn("domain_validation_after_search", result["timings"])
 
 
 if __name__ == "__main__":
