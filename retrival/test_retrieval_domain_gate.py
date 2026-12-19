@@ -132,6 +132,30 @@ class RetrievalDomainGateTests(unittest.TestCase):
         self.assertEqual(result["relevant_chunks"], [])
         self.assertEqual(len(result["raw_results"]), 1)
 
+    def test_previous_ood_question_and_answer_do_not_bypass_domain_gate(self):
+        pipeline = self._make_pipeline("OUT_OF_DOMAIN")
+        analyze_calls = []
+        original_analyze = pipeline.understanding.analyze
+
+        def tracked_analyze(*args, **kwargs):
+            analyze_calls.append(True)
+            return original_analyze(*args, **kwargs)
+
+        pipeline.understanding.analyze = tracked_analyze
+        result = pipeline.retrieve(
+            "Bagaimana cara memperbaiki motherboard?",
+            previous_question="Apa syarat perpanjangan KITAS?",
+            previous_context=(
+                "Maaf, informasi perbaikan motherboard tidak tersedia dalam "
+                "knowledge base layanan keimigrasian."
+            ),
+        )
+
+        self.assertEqual(result["status"], "out_of_domain")
+        self.assertFalse(result["found"])
+        self.assertEqual(analyze_calls, [])
+        self.assertTrue(result["candidate_diagnostics"]["heading_ranking_skipped"])
+
     def test_previous_immigration_context_bypasses_standalone_domain_gate(self):
         pipeline = self._make_pipeline("OUT_OF_DOMAIN")
 
