@@ -64,6 +64,7 @@ def print_retrieval_summary(question: str, result: dict, wall_time: float) -> No
 
     print("\nHEADING SEMANTIC SEARCH")
     print("-" * 56)
+    print("Top Heading Candidate  :")
     if ranking:
         for index, row in enumerate(ranking[:3], start=1):
             score = row.get("name_similarity")
