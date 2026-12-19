@@ -143,6 +143,7 @@ class SemanticQueryUnderstanding:
         agree_rank: int = 3,
         agree_channels: int = 2,
         dominance_gap: float = 0.03,
+        domain_heading_margin: Optional[float] = None,
     ):
         if embedding_fn is None:
             from userquery.query_embedding import create_query_embedding
@@ -168,7 +169,21 @@ class SemanticQueryUnderstanding:
         self.rrf_k = max(1, int(rrf_k))               # makin kecil, peringkat atas makin berpengaruh
         self.agree_rank = max(1, int(agree_rank))     # "kanal setuju" = heading di peringkat <= ini
         self.agree_channels = max(1, int(agree_channels))  # jumlah kanal yang harus setuju
-        self.dominance_gap = float(dominance_gap)      # selisih kosinus heading #1 vs #2 agar dianggap dominan
+        self.dominance_gap = float(dominance_gap)      # selisih kosinus heading #1 vs #2 untuk intent global
+        if domain_heading_margin is None:
+            raw_domain_margin = os.getenv("RETRIEVAL_DOMAIN_HEADING_MARGIN", "0.01").strip()
+            try:
+                domain_heading_margin = float(raw_domain_margin)
+            except ValueError as exc:
+                raise ValueError(
+                    "RETRIEVAL_DOMAIN_HEADING_MARGIN harus berupa angka antara 0 dan 2."
+                ) from exc
+        domain_heading_margin = float(domain_heading_margin)
+        if not np.isfinite(domain_heading_margin) or not 0.0 <= domain_heading_margin <= 2.0:
+            raise ValueError(
+                "domain_heading_margin harus berupa angka finite antara 0 dan 2."
+            )
+        self.domain_heading_margin = domain_heading_margin
 
         # Use disk cache only for the project's configured provider by default.
         # Tests/custom embedders can explicitly pass intent_cache_path.
@@ -513,15 +528,59 @@ class SemanticQueryUnderstanding:
                                      -row["similarity"], row["heading_id"]))
         return ranked
 
+    def _domain_evidence(self, ranked):
+        """Measure whether the best Heading is independently and clearly supported.
+
+        Channel agreement alone is insufficient: RRF can rank a weak winner first
+        even when several unrelated headings have nearly identical cosine scores.
+        """
+        if not ranked:
+            return {
+                "domain_confident": False,
+                "top_heading": None,
+                "top_heading_similarity": None,
+                "second_heading_similarity": None,
+                "heading_similarity_margin": None,
+                "top_heading_confirmed": False,
+                "top_heading_dominant": False,
+                "domain_heading_margin": self.domain_heading_margin,
+            }
+
+        top = ranked[0]
+        second = ranked[1] if len(ranked) > 1 else None
+        top_name_score = float(top.get("name_similarity") or 0.0)
+        second_name_score = (
+            float(second.get("name_similarity") or 0.0) if second else None
+        )
+        margin = (
+            top_name_score - second_name_score
+            if second_name_score is not None else None
+        )
+        dominant = second is None or margin >= self.domain_heading_margin
+        confirmed = (
+            int(top.get("agreeing_channels") or 0) >= self.agree_channels
+            and float(top.get("similarity") or 0.0) >= self.entity_min_similarity
+        )
+        return {
+            "domain_confident": bool(confirmed and dominant),
+            "top_heading": top.get("heading"),
+            "top_heading_similarity": top_name_score,
+            "second_heading_similarity": second_name_score,
+            "heading_similarity_margin": margin,
+            "top_heading_confirmed": bool(confirmed),
+            "top_heading_dominant": bool(dominant),
+            "domain_heading_margin": self.domain_heading_margin,
+        }
+
     def _decide_scope(self, intent, ranked):
         """Putuskan scope. Intent hanya PETUNJUK; bukti entity (nama layanan) menang.
 
         Aturan:
         - multi_entity: intent multi_entity yang jelas DAN >= 2 heading terkonfirmasi.
         - global      : intent global yang jelas DAN tidak ada heading yang terkonfirmasi sekaligus dominan.
-        - specific    : heading teratas dikonfirmasi >= 2 kanal (pertanyaan menyebut layanan tertentu),
-                        walaupun intent "uncertain".
-        - broad       : tidak ada layanan terkonfirmasi (jangan memaksa filter heading).
+        - specific    : Heading teratas dikonfirmasi oleh beberapa kanal DAN cukup unggul
+                        dari kandidat kedua; agreement yang seri tidak cukup untuk memilih layanan.
+        - broad       : layanan belum dapat dipastikan; jangan memaksa filter Heading.
         """
         if not ranked:
             return "global" if intent["intent"] == "global" else "broad", [], "no_heading_candidates"
@@ -542,7 +601,10 @@ class SemanticQueryUnderstanding:
                 return "multi_entity", multi, "multi_entity_intent_confirmed"
         if clear_intent and intent["intent"] == "global" and not (top_confirmed and dominant):
             return "global", [], "global_intent_no_dominant_service"
-        if top_confirmed and ranked[0]["similarity"] >= self.entity_min_similarity:
+        domain_evidence = self._domain_evidence(ranked)
+        if top_confirmed and domain_evidence["top_heading_dominant"] and (
+            ranked[0]["similarity"] >= self.entity_min_similarity
+        ):
             return "specific", [confirmed[0]], "service_confirmed_by_channels"
         return "broad", [], "no_confirmed_service"
 
@@ -618,9 +680,19 @@ class SemanticQueryUnderstanding:
             component="SemanticQueryUnderstanding._decide_scope()",
         ):
             scope, entities, reason = self._decide_scope(intent, ranked)
+            domain_evidence = self._domain_evidence(ranked)
             entity_ids = [row["heading_id"] for row in entities]
             terminal_detail("Scope akhir", _SCOPE_LABELS.get(scope, scope))
             terminal_detail("Alasan keputusan", _REASON_LABELS.get(reason, reason))
+            terminal_detail(
+                "Kepastian bukti domain",
+                "Cukup kuat" if domain_evidence["domain_confident"] else "Belum cukup kuat",
+            )
+            terminal_detail(
+                "Gap cosine Heading teratas",
+                f"{domain_evidence['heading_similarity_margin']:.5f}"
+                if domain_evidence["heading_similarity_margin"] is not None else "-",
+            )
             terminal_detail(
                 "Heading terkonfirmasi",
                 ", ".join(row.get("heading", "-") for row in entities) if entities else "Tidak ada Heading yang dipastikan",
@@ -665,6 +737,7 @@ class SemanticQueryUnderstanding:
             "intent_scores": intent["scores"],
             "uncertain_intent": intent["uncertain"],
             "uncertainty_reasons": intent["uncertainty_reasons"],
+            **domain_evidence,
             "entities": entities,
             "entity_ids": entity_ids,
             "heading_ranking": ranked[:5],
@@ -683,5 +756,6 @@ class SemanticQueryUnderstanding:
                 "agree_rank": self.agree_rank,
                 "agree_channels": self.agree_channels,
                 "dominance_gap": self.dominance_gap,
+                "domain_heading_margin": self.domain_heading_margin,
             },
         }
