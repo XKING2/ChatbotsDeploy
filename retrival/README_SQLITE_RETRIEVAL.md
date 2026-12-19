@@ -73,7 +73,7 @@ Task type kosong (`""`) mempertahankan format vector yang dipakai migrasi dan in
 
 ```powershell
 python -m py_compile retrival\sqlite_collections.py retrival\apply_sqlite_backend.py retrival\retrieval_pipeline.py retrival\semantic_query_understanding.py retrival\semantic_retriever.py userquery\query_embedding.py database\embedding.py
-python -m unittest retrival.test_apply_sqlite_backend retrival.test_sqlite_collections retrival.test_semantic_retriever -v
+python -m unittest retrival.test_apply_sqlite_backend retrival.test_sqlite_collections retrival.test_semantic_retriever retrival.test_retrieval_domain_gate retrival.test_retrieval_domain_confidence -v
 python -m retrival.check_sqlite_index
 ```
 
