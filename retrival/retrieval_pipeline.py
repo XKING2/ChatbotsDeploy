@@ -333,7 +333,7 @@ class RetrievalPipeline:
         # never become Heading evidence or LLM context.
         if domain_result.get("status") == "OUT_OF_DOMAIN" and not has_previous_immigration_context:
             ood_plan = {
-                "query_scope": "broad",
+                "query_scope": "out_of_domain",
                 "entities": [],
                 "entity_ids": [],
                 "facets": [],
@@ -344,6 +344,10 @@ class RetrievalPipeline:
                 "domain_rejection_reason": "semantic_domain_prototypes_reject_query",
                 "domain_relevance": domain_result,
             }
+            # Retrieval itself runs broad for audit, while the public result
+            # keeps the terminal classification as OUT_OF_DOMAIN.
+            ood_search_plan = dict(ood_plan)
+            ood_search_plan["query_scope"] = "broad"
             search_mark = clock()
             try:
                 with terminal_stage(
@@ -352,7 +356,7 @@ class RetrievalPipeline:
                     component="SemanticRetriever.search(query_scope='broad')",
                 ):
                     audit_candidates = self.retriever.search(
-                        query_embedding, ood_plan, probe=probe
+                        query_embedding, ood_search_plan, probe=probe
                     )
             except Exception as exc:
                 timings["semantic_retrieval"] = clock() - search_mark
@@ -491,6 +495,10 @@ class RetrievalPipeline:
         # either the independent domain prototypes or threshold-qualified Heading
         # evidence confirms immigration relevance.
         if plan.get("domain_status") == "UNCERTAIN":
+            resolved_scope = plan.get("query_scope")
+            plan = dict(plan)
+            plan["resolved_scope_before_domain_gate"] = resolved_scope
+            plan["query_scope"] = "domain_uncertain"
             timings["domain_validation"] = timings.get("domain_detection", 0.0)
             timings["retrieval_total"] = clock() - started
             diagnostics = {
@@ -501,7 +509,7 @@ class RetrievalPipeline:
                 "min_chunk_score": chunk_threshold,
                 "probe_count": len(probe),
                 "semantic_search_executed": True,
-                "semantic_search_scope": plan.get("query_scope"),
+                "semantic_search_scope": resolved_scope,
                 "semantic_search_candidate_count": len(ranked_chunks),
                 "candidate_count": len(chunks),
                 "score_filtered_candidate_count": len(ranked_chunks),
