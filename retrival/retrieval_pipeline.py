@@ -6,6 +6,7 @@ import time
 
 from .semantic_query_understanding import SemanticQueryUnderstanding
 from .semantic_retriever import SemanticRetriever
+from .domain_relevance import SemanticDomainGate
 from util.terminal_report import terminal_debug, terminal_detail, terminal_note, terminal_section, terminal_stage
 
 # Compatibility constants for older evaluation scripts. Reranking is removed.
@@ -32,12 +33,13 @@ class RetrievalPipeline:
         intent_references=None,
         intent_min_similarity: float = 0.55,
         intent_min_margin: float = 0.01,
-        entity_min_similarity: float = 0.30,
-        facet_min_similarity: float = 0.25,
+        entity_min_similarity: float | None = None,
+        facet_min_similarity: float | None = None,
         intent_cache_path=None,
         retriever_options=None,
         storage_backend: str = "sqlite",
         domain_heading_margin: float | None = None,
+        domain_gate=None,
     ):
         if heading_collection is None and chunk_collection is None:
             storage_backend = str(storage_backend or "sqlite").strip().lower()
@@ -75,6 +77,14 @@ class RetrievalPipeline:
         self.heading_collection = heading_collection
         self.chunk_collection = chunk_collection
         self.storage_backend = storage_backend
+        self.domain_gate = (
+            domain_gate
+            if domain_gate is not None
+            else SemanticDomainGate(embedding_fn=embedding_fn)
+        )
+        self.retriever = SemanticRetriever(
+            chunk_collection, top_k=top_k, **(retriever_options or {})
+        )
         self.understanding = SemanticQueryUnderstanding(
             heading_collection=heading_collection,
             embedding_fn=embedding_fn,
@@ -83,10 +93,25 @@ class RetrievalPipeline:
             intent_min_margin=intent_min_margin,
             entity_min_similarity=entity_min_similarity,
             facet_min_similarity=facet_min_similarity,
+            chunk_min_similarity=self.retriever.min_score_threshold,
             domain_heading_margin=domain_heading_margin,
             intent_cache_path=intent_cache_path,
         )
-        self.retriever = SemanticRetriever(chunk_collection, top_k=top_k, **(retriever_options or {}))
+
+        # A query vector cannot be compared safely when Heading metadata and
+        # Chunk vectors were selected from different embedding models.
+        heading_diagnostics = getattr(heading_collection, "diagnostics", None)
+        chunk_diagnostics = getattr(chunk_collection, "diagnostics", None)
+        if callable(heading_diagnostics) and callable(chunk_diagnostics):
+            heading_models = set(heading_diagnostics().get("embedding_models") or [])
+            chunk_models = set(chunk_diagnostics().get("embedding_models") or [])
+            if heading_models and chunk_models and heading_models != chunk_models:
+                raise RuntimeError(
+                    "Model embedding indeks Heading dan Chunk tidak konsisten: "
+                    f"Heading={sorted(heading_models)}, Chunk={sorted(chunk_models)}. "
+                    "Jangan jalankan retrieval sebelum seluruh vector dibuat ulang "
+                    "dengan model embedding yang sama."
+                )
         self.top_k = int(top_k)
 
     # ----------------------------------------------------------- hasil
@@ -111,7 +136,7 @@ class RetrievalPipeline:
             "selected_headings": list(dict.fromkeys(e.get("heading") for e in entities if e.get("heading"))),
             "heading_catalog_count": catalog.get("heading_count", 0) if catalog else 0,
             "required_facets": plan.get("facet_names") or [],
-            "domain_relevant": bool(entities or any(item.get("type") == "chunk" for item in ranked)),
+            "domain_relevant": plan.get("domain_status") == "IN_DOMAIN",
             "is_followup": False,
         }
 
@@ -246,43 +271,131 @@ class RetrievalPipeline:
             )
         timings["probe"] = clock() - mark
 
-        # A short follow-up may have weak standalone similarity. Preserve the
-        # conversation context rather than classifying it as out-of-domain.
-        has_previous_conversation_context = any(
+        # Only a previously selected immigration Heading is a trusted
+        # domain-continuation signal. A previous question/answer alone is NOT:
+        # an OOD refusal or unrelated previous chat must not bypass this gate.
+        # ImmigrationChatbot receives previous_heading from the last successful
+        # retrieval (conversation.last_entity), so this remains compatible with
+        # normal in-domain follow-ups.
+        has_previous_immigration_context = any(
             value is not None and str(value).strip()
-            for value in (
-                previous_heading,
-                previous_heading_id,
-                previous_question,
-                previous_context,
-            )
+            for value in (previous_heading, previous_heading_id)
         )
 
-        # 4. Domain gate driven by the best global semantic chunk score.
-        # Related-but-unsupported immigration questions can still pass this
-        # gate; their answerability is assessed from the retrieved evidence.
+        # 4. Domain relevance is decided independently of Heading ranking.
+        # The global chunk probe still runs first; this gate prevents a nearest
+        # immigration Heading from turning an unrelated question into a service.
         mark = clock()
-        threshold = self.retriever.min_score_threshold
+        if has_previous_immigration_context:
+            domain_result = {
+                "status": "IN_DOMAIN",
+                "source": "conversation_context",
+                "domain_score": None,
+                "out_domain_score": None,
+                "domain_margin": None,
+                "cache": {"status": "skipped_for_follow_up"},
+            }
+        else:
+            try:
+                with terminal_stage(
+                    "Semantic domain relevance gate",
+                    "Membandingkan pertanyaan dengan beberapa referensi semantic keimigrasian dan domain non-keimigrasian. Kandidat Heading belum boleh menentukan status domain.",
+                    component="SemanticDomainGate.classify()",
+                ):
+                    domain_result = self.domain_gate.classify(query_embedding)
+                    terminal_detail("Domain status", domain_result.get("status"))
+                    terminal_detail("Immigration prototype score", domain_result.get("domain_score"))
+                    terminal_detail("Non-immigration prototype score", domain_result.get("out_domain_score"))
+                    terminal_detail("Domain margin", domain_result.get("domain_margin"))
+                    terminal_detail("Best immigration reference", domain_result.get("matched_domain_reference"))
+                    terminal_detail("Best non-immigration reference", domain_result.get("matched_out_domain_reference"))
+            except Exception as exc:
+                # A classifier/cache/API failure is UNCERTAIN, never a positive domain vote.
+                domain_result = {
+                    "status": "UNCERTAIN",
+                    "error": f"{type(exc).__name__}: {exc}",
+                    "source": "domain_gate_error",
+                }
+                terminal_note(
+                    "Domain relevance belum dapat dipastikan; sistem akan memakai validasi Heading dan threshold yang lebih ketat.",
+                    level="warning",
+                )
+        timings["domain_detection"] = clock() - mark
+
         valid_probe_scores = [
-            float(item["score"])
-            for item in probe
-            if item.get("score") is not None
+            float(item["score"]) for item in probe if item.get("score") is not None
         ]
         best_probe_score = max(valid_probe_scores) if valid_probe_scores else None
-        with terminal_stage(
-            "Domain score threshold",
-            "Mencatat skor probe global sebagai sinyal awal. Keputusan domain final dilakukan setelah SemanticRetriever.search() selesai, agar pencarian semantic utama selalu berjalan.",
-            component="SemanticRetriever.probe() -> cosine score threshold",
-        ):
-            terminal_detail("Best global cosine score", best_probe_score)
-            terminal_detail("Minimum accepted score", threshold)
-            terminal_detail(
-                "Domain decision",
-                "SCORE_BELOW_THRESHOLD - CONTINUE_TO_SEMANTIC_SEARCH"
-                if best_probe_score is not None and best_probe_score < threshold
-                else "CONTINUE_TO_SEMANTIC_SEARCH",
+        chunk_threshold = self.retriever.min_score_threshold
+
+        # A clear OOD query still runs the main chunk semantic search in broad
+        # mode for diagnostics. Its candidates are retained for audit only and
+        # never become Heading evidence or LLM context.
+        if domain_result.get("status") == "OUT_OF_DOMAIN" and not has_previous_immigration_context:
+            ood_plan = {
+                "query_scope": "out_of_domain",
+                "entities": [],
+                "entity_ids": [],
+                "facets": [],
+                "facet_names": [],
+                "heading_ranking": [],
+                "heading_catalog": [],
+                "domain_status": "OUT_OF_DOMAIN",
+                "domain_rejection_reason": "semantic_domain_prototypes_reject_query",
+                "domain_relevance": domain_result,
+            }
+            # Retrieval itself runs broad for audit, while the public result
+            # keeps the terminal classification as OUT_OF_DOMAIN.
+            ood_search_plan = dict(ood_plan)
+            ood_search_plan["query_scope"] = "broad"
+            search_mark = clock()
+            try:
+                with terminal_stage(
+                    "Semantic chunk search untuk audit OOD",
+                    "SemanticRetriever.search() tetap dijalankan tanpa Heading spesifik. Kandidat hanya digunakan untuk audit dan tidak diteruskan ke LLM.",
+                    component="SemanticRetriever.search(query_scope='broad')",
+                ):
+                    audit_candidates = self.retriever.search(
+                        query_embedding, ood_search_plan, probe=probe
+                    )
+            except Exception as exc:
+                timings["semantic_retrieval"] = clock() - search_mark
+                timings["retrieval_total"] = clock() - started
+                return self._empty(
+                    "search_error", timings,
+                    [f"ood_audit_search: {type(exc).__name__}: {exc}"],
+                    query_plan=ood_plan,
+                )
+            timings["semantic_retrieval"] = clock() - search_mark
+            timings["domain_validation"] = timings.get("domain_detection", 0.0)
+            timings["retrieval_total"] = clock() - started
+            diagnostics = {
+                "query_scope": "out_of_domain",
+                "domain_relevance": domain_result,
+                "domain_rejection_reason": ood_plan["domain_rejection_reason"],
+                "best_probe_score": best_probe_score,
+                "min_domain_score": domain_result.get("min_domain_similarity"),
+                "min_chunk_score": chunk_threshold,
+                "probe_count": len(probe),
+                "semantic_search_executed": True,
+                "semantic_search_scope": "broad_audit_only",
+                "semantic_search_candidate_count": len(audit_candidates),
+                "candidate_count": len(audit_candidates),
+                "final_chunk_count": 0,
+                "rejected_candidate_count": len(audit_candidates),
+                "heading_ranking_skipped": True,
+                "heading_validation": "NOT_RUN_OUT_OF_DOMAIN",
+            }
+            rejected = self._empty(
+                "out_of_domain",
+                timings,
+                query_plan=ood_plan,
+                candidate_diagnostics=diagnostics,
             )
-        timings["domain_detection"] = clock() - mark
+            rejected["raw_results"] = probe
+            rejected["audit_candidates"] = audit_candidates
+            rejected["retrieval_found"] = bool(audit_candidates or probe)
+            return rejected
 
         # 5. Pahami maksud pertanyaan dan tentukan cakupan pencarian.
         mark = clock()
@@ -310,13 +423,23 @@ class RetrievalPipeline:
             )
         timings["query_understanding"] = clock() - mark
 
-        # 5b. Do not force an unrelated query into a service when intent and
-        # Heading evidence are both uncertain. A high chunk cosine score alone
-        # is not enough to establish immigration-domain relevance.
-        uncertain_non_global_intent = (
-            bool(plan.get("uncertain_intent"))
-            and plan.get("predicted_intent") != "global"
-        )
+        plan = dict(plan)
+        plan["domain_relevance"] = domain_result
+        if has_previous_immigration_context:
+            plan["domain_status"] = "IN_DOMAIN"
+            plan["domain_status_source"] = "conversation_context"
+        elif domain_result.get("status") == "IN_DOMAIN":
+            plan["domain_status"] = "IN_DOMAIN"
+            plan["domain_status_source"] = "semantic_domain_prototypes"
+        elif plan.get("domain_confident"):
+            # Strong Heading + Subheading/Chunk evidence can resolve a borderline
+            # prototype result, but only after all absolute score thresholds pass.
+            plan["domain_status"] = "IN_DOMAIN"
+            plan["domain_status_source"] = "threshold_confirmed_heading"
+        else:
+            plan["domain_status"] = "UNCERTAIN"
+            plan["domain_status_source"] = "insufficient_domain_evidence"
+
         # 6. Ambil kandidat sesuai cakupan yang telah dipilih.
         mark = clock()
         try:
@@ -367,90 +490,43 @@ class RetrievalPipeline:
             terminal_detail("Urutan kandidat", "Cosine similarity tertinggi ke terendah")
         timings["score_filtering"] = clock() - mark
 
-        # 7b. Final domain decision AFTER the core semantic chunk search.
-        # SemanticRetriever.search() must run even when the probe/intent signals
-        # are weak; its filtered candidates remain available for audit below.
-        domain_validation_started = clock()
-        domain_rejection_reason = None
-        if not has_previous_conversation_context:
-            if (
-                best_probe_score is not None
-                and best_probe_score < threshold
-                and not ranked_chunks
-            ):
-                domain_rejection_reason = "global_chunk_score_below_threshold"
-            elif (
-                uncertain_non_global_intent
-                and not plan.get("domain_confident", False)
-            ):
-                domain_rejection_reason = "uncertain_intent_without_dominant_heading"
-
-        if domain_rejection_reason:
-            original_scope = plan.get("query_scope")
+        # Domain uncertainty is not automatically called OUT_OF_DOMAIN.
+        # Keep semantic candidates for audit but withhold them from the LLM unless
+        # either the independent domain prototypes or threshold-qualified Heading
+        # evidence confirms immigration relevance.
+        if plan.get("domain_status") == "UNCERTAIN":
+            resolved_scope = plan.get("query_scope")
             plan = dict(plan)
-            plan.update({
-                "query_scope": "out_of_domain",
-                "domain_status": "OUT_OF_DOMAIN",
-                "domain_rejection_reason": domain_rejection_reason,
-                "resolved_scope_before_domain_gate": original_scope,
-                "domain_score": best_probe_score,
-                "domain_threshold": threshold,
-                "semantic_search_executed": True,
-                "semantic_search_candidate_count": len(ranked_chunks),
-            })
-            timings["domain_validation_after_search"] = clock() - domain_validation_started
-            terminal_note(
-                "Semantic search sudah dijalankan. Hasil kandidat ditahan dari LLM "
-                "karena pemeriksaan domain tidak memperoleh bukti yang cukup kuat.",
-                level="warning",
-            )
-            terminal_detail("Status domain", "OUT_OF_DOMAIN - setelah semantic search")
-            terminal_detail("Alasan penolakan", domain_rejection_reason)
-            terminal_detail("Kandidat semantic setelah threshold", len(ranked_chunks))
-            terminal_detail("Skor chunk global tertinggi", best_probe_score)
-            terminal_detail("Gap Heading teratas", plan.get("heading_similarity_margin"))
-
+            plan["resolved_scope_before_domain_gate"] = resolved_scope
+            plan["query_scope"] = "domain_uncertain"
+            timings["domain_validation"] = timings.get("domain_detection", 0.0)
             timings["retrieval_total"] = clock() - started
             diagnostics = {
-                "query_scope": "out_of_domain",
-                "resolved_scope_before_domain_gate": original_scope,
-                "resolution_reason": plan.get("resolution_reason"),
-                "predicted_intent": plan.get("predicted_intent"),
-                "intent_similarity": plan.get("intent_similarity"),
-                "intent_margin": plan.get("intent_margin"),
-                "uncertain_intent": plan.get("uncertain_intent"),
-                "domain_confident": plan.get("domain_confident"),
-                "top_heading": plan.get("top_heading"),
-                "top_heading_similarity": plan.get("top_heading_similarity"),
-                "second_heading_similarity": plan.get("second_heading_similarity"),
-                "heading_similarity_margin": plan.get("heading_similarity_margin"),
-                "domain_heading_margin": plan.get("domain_heading_margin"),
-                "min_score_threshold": threshold,
+                "query_scope": "domain_uncertain",
+                "domain_relevance": domain_result,
+                "domain_status_source": plan.get("domain_status_source"),
                 "best_probe_score": best_probe_score,
+                "min_chunk_score": chunk_threshold,
                 "probe_count": len(probe),
-                "probe_below_threshold_count": sum(
-                    1 for item in probe
-                    if item.get("score") is not None
-                    and float(item["score"]) < threshold
-                ),
+                "semantic_search_executed": True,
+                "semantic_search_scope": resolved_scope,
+                "semantic_search_candidate_count": len(ranked_chunks),
                 "candidate_count": len(chunks),
                 "score_filtered_candidate_count": len(ranked_chunks),
-                "semantic_search_executed": True,
-                "semantic_search_candidate_count": len(ranked_chunks),
-                "final_relevant_chunk_count": 0,
                 "final_chunk_count": 0,
                 "rejected_candidate_count": len(ranked_chunks),
-                "domain_rejection_reason": domain_rejection_reason,
+                "heading_ranking": plan.get("heading_ranking") or [],
+                "heading_validation": "NOT_CONFIRMED",
             }
-            rejected = self._empty(
-                "out_of_domain",
+            uncertain = self._empty(
+                "domain_uncertain",
                 timings,
                 query_plan=plan,
                 candidate_diagnostics=diagnostics,
             )
-            rejected["raw_results"] = candidates
-            rejected["retrieval_found"] = bool(ranked_chunks)
-            return rejected
+            uncertain["raw_results"] = candidates
+            uncertain["retrieval_found"] = bool(ranked_chunks)
+            return uncertain
 
         # 8. FAQ/informasi umum diturunkan bila layanan spesifik sudah terkonfirmasi.
         with terminal_stage(
@@ -514,6 +590,9 @@ class RetrievalPipeline:
             "uncertain_intent": plan.get("uncertain_intent"),
             "uncertainty_reasons": plan.get("uncertainty_reasons"),
             "scope_warning": plan.get("scope_warning"),
+            "domain_relevance": domain_result,
+            "domain_status": plan.get("domain_status"),
+            "domain_status_source": plan.get("domain_status_source"),
             "heading_ranking": [
                 {k: row[k] for k in ("heading", "rrf_score", "channel_ranks", "agreeing_channels")}
                 for row in plan.get("heading_ranking") or []
@@ -531,6 +610,7 @@ class RetrievalPipeline:
             "intent_cache": plan.get("intent_cache"),
             "thresholds": plan.get("thresholds"),
             "min_score_threshold": self.retriever.min_score_threshold,
+            "global_rescue_enabled": self.retriever.enable_global_rescue,
             "best_probe_score": best_probe_score,
             "probe_below_threshold_count": sum(
                 1 for item in probe

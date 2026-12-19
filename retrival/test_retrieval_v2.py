@@ -67,7 +67,9 @@ def print_retrieval_summary(question: str, result: dict, wall_time: float) -> No
     print("Top Heading Candidate  :")
     if ranking:
         for index, row in enumerate(ranking[:3], start=1):
-            score = row.get("name_similarity")
+            score = row.get("raw_name_similarity")
+            if score is None:
+                score = row.get("name_similarity")
             if score is None:
                 score = row.get("similarity")
             print(
@@ -107,6 +109,12 @@ def print_retrieval_summary(question: str, result: dict, wall_time: float) -> No
     print(f"Selected Heading     : {selected_heading}")
     print(f"Validation           : {validation}")
     print(f"Domain Relevance     : {domain_relevance}")
+    domain_result = plan.get("domain_relevance") or diagnostics.get("domain_relevance") or {}
+    if domain_result:
+        print(f"Domain Gate Status   : {domain_result.get('status', '-')}")
+        print(f"Immigration Score    : {fmt(domain_result.get('domain_score'), 5)}")
+        print(f"Non-Immigration Score: {fmt(domain_result.get('out_domain_score'), 5)}")
+        print(f"Domain Margin        : {fmt(domain_result.get('domain_margin'), 5)}")
 
     reason = (
         diagnostics.get("domain_rejection_reason")
@@ -231,8 +239,10 @@ def print_heading_ranking(plan: dict) -> None:
         print(
             f"{index:>2}. RRF={fmt(row.get('rrf_score'), 6)} "
             f"| cosine={fmt(row.get('similarity'), 5)} "
-            f"| name_cosine={fmt(row.get('name_similarity'), 5)} "
-            f"| agreeing_channels={row.get('agreeing_channels')}"
+            f"| qualified_name_cosine={fmt(row.get('name_similarity'), 5)} "
+            f"| raw_name_cosine={fmt(row.get('raw_name_similarity'), 5)} "
+            f"| agreeing_channels={row.get('agreeing_channels')} "
+            f"| confirmed={row.get('heading_confirmed')}"
         )
         print(
             f"    heading={clip(row.get('heading'), 100)} "
@@ -299,6 +309,20 @@ def print_verbose_diagnostics(
         print("Query embedding: FAILED / None")
 
     plan = result.get("query_plan") or {}
+    domain_result = plan.get("domain_relevance") or {}
+    print_separator("SEMANTIC DOMAIN GATE")
+    if not domain_result:
+        print("Domain gate tidak mengembalikan diagnostik.")
+    else:
+        for key in (
+            "status", "domain_score", "out_domain_score", "domain_margin",
+            "matched_domain_reference", "matched_out_domain_reference",
+            "min_domain_similarity", "min_out_domain_similarity", "min_margin",
+            "source", "error", "cache",
+        ):
+            if key in domain_result:
+                print(f"{key:<28}: {domain_result.get(key)}")
+
     print_heading_ranking(plan)
     print_separator("SEMANTIC QUERY UNDERSTANDING — QUERY PLAN")
     print(f"Predicted scope     : {result.get('query_scope')}")
@@ -334,13 +358,16 @@ def print_verbose_diagnostics(
             f"| similarity={fmt(facet.get('similarity'), 5)}"
         )
 
-    if query_embedding is not None:
+    if query_embedding is not None and str(plan.get("domain_status") or "").upper() != "OUT_OF_DOMAIN":
         print_entity_matches(pipeline.understanding, query_embedding)
         print_facet_matches(
             pipeline.understanding,
             query_embedding,
             allowed_heading_ids=plan.get("entity_ids") or [],
         )
+    elif str(plan.get("domain_status") or "").upper() == "OUT_OF_DOMAIN":
+        print_separator("HEADING / ALIAS DETAIL — SKIPPED")
+        print("Pencocokan Heading dan Alias dilewati karena domain gate menetapkan OUT_OF_DOMAIN.")
 
     print_chunk_list(
         "GLOBAL PROBE — TOP CHUNKS BEFORE SCOPE SELECTION",
@@ -349,7 +376,7 @@ def print_verbose_diagnostics(
     )
     print_chunk_list(
         "SEMANTIC CANDIDATES — AFTER SCORE THRESHOLD",
-        result.get("raw_results") or [],
+        result.get("audit_candidates") or result.get("raw_results") or [],
         limit=max(args.top_k * 2, args.show_probe),
     )
     print_chunk_list(
@@ -505,7 +532,7 @@ def main() -> int:
         print("Output ringkas di atas dapat dipakai untuk laporan; bagian verbose menyimpan detail audit.")
     else:
         print("Gunakan --verbose untuk melihat kandidat, chunk, skor, dan diagnostik lengkap.")
-    return 0 if result.get("status") in {"found", "not_found", "out_of_domain"} else 6
+    return 0 if result.get("status") in {"found", "not_found", "out_of_domain", "domain_uncertain"} else 6
 
 
 if __name__ == "__main__":

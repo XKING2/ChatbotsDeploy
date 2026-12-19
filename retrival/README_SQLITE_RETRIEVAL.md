@@ -8,14 +8,14 @@ Mengganti sumber data retrieval produksi dari koleksi ChromaDB ke satu file:
 
 Algoritma retrieval dari GitHub tetap digunakan:
 
-- semantic query understanding dan intent classification;
+- semantic domain gate berbasis prototype embedding keimigrasian dan non-keimigrasian, terpisah dari Heading ranking;
+- semantic query understanding dan intent classification (intent hanya menentukan bentuk pertanyaan, bukan domain);
 - ranking Heading tiga kanal: Heading/Alias, Subheading, dan probe Chunk;
-- RRF untuk pemilihan Heading;
+- threshold cosine absolut diterapkan sebelum RRF; RRF hanya mengurutkan kandidat yang sudah lolos threshold;
 - scope `specific`, `multi_entity`, `global`, dan `broad`;
-- global rescue, diversifikasi, dan pool cap;
+- cross-heading global rescue nonaktif secara default dan hanya dapat diaktifkan secara eksplisit;
 - cosine similarity ranking pada kandidat Chunk;
-- minimum cosine score threshold yang dapat diatur melalui `RETRIEVAL_MIN_CHUNK_SCORE`;
-- domain gate dua sinyal yang dievaluasi setelah `SemanticRetriever.search()` selesai: skor global dan keyakinan intent/Heading menentukan apakah kandidat hasil pencarian layak diteruskan ke LLM.
+- threshold terpisah untuk Domain, Heading, Alias, Subheading, dan Chunk.
 
 Local cross-encoder reranker tidak lagi digunakan dalam jalur retrieval. Kandidat yang lolos threshold tetap terurut berdasarkan cosine similarity.
 
@@ -23,9 +23,11 @@ Local cross-encoder reranker tidak lagi digunakan dalam jalur retrieval. Kandida
 
 Salin folder `retrival` dari ZIP ke root proyek (gabungkan dengan folder `retrival` yang sudah ada):
 
+- `retrival/domain_relevance.py` — semantic domain gate independen dengan prototype in-domain dan out-of-domain.
 - `retrival/sqlite_collections.py` — adapter SQLite dengan interface `get/count/query` yang dipakai kode Retrieval V2.
-- `retrival/check_sqlite_index.py` — pemeriksaan read-only kelengkapan vector dan index.
-- `retrival/test_sqlite_collections.py` — unit test adapter menggunakan database sementara.
+- `retrival/check_sqlite_index.py` — pemeriksaan read-only kelengkapan vector, konsistensi model, dan index.
+- `retrival/test_domain_relevance.py` — unit test domain prototype classification.
+- `retrival/test_sqlite_collections.py` — unit test adapter menggunakan database sementara, termasuk pencegahan campur model vector.
 - `retrival/apply_sqlite_backend.py` — pemeriksa dan penerap perubahan source yang aman.
 
 ## Penerapan
@@ -52,7 +54,7 @@ Salin folder `retrival` dari ZIP ke root proyek (gabungkan dengan folder `retriv
 
 Query sekarang menggunakan `database.embedding.create_embedding()`, sama seperti service embedding Knowledge Base. Semua route failover untuk Retrieval V2 menggunakan `EMBEDDING_MODEL_1`, sehingga query tidak diam-diam berpindah ke `EMBEDDING_MODEL_2` yang bisa memiliki ruang vector berbeda. Primary route juga menerima `GEMINI_API_KEY` sebagai fallback jika `GEMINI_API_KEY_1` tidak diisi.
 
-Migrasi Chroma menyimpan label `LEGACY_CHROMA_UNVERIFIED`, karena Chroma tidak menyimpan identitas model dalam setiap record. Adapter menerima vector dengan label model aktif dari `EMBEDDING_MODEL_1` dan label legacy tersebut. Ini sesuai kode ingestion Chroma lama yang menggunakan `EMBEDDING_MODEL_1`, tetapi pastikan `.env` tidak pernah mengganti model itu sejak vector Chroma dibuat. Jika model lama berbeda, jangan melakukan evaluasi retrieval dulu; vector lama perlu diverifikasi/dibuat ulang dengan model yang benar.
+Migrasi Chroma menyimpan label `LEGACY_CHROMA_UNVERIFIED`, karena identitas model pada vector historis belum dapat diverifikasi. Adapter sekarang memilih satu model untuk satu snapshot koleksi: vector model aktif dipakai jika tersedia; vector legacy hanya dipakai jika tidak ada vector aktif yang valid. Adapter tidak lagi melakukan fallback legacy per record, karena itu dapat mencampurkan dua ruang embedding dalam satu koleksi. Retrieval Pipeline juga menolak jika model koleksi Heading dan Chunk berbeda. Jika label legacy masih digunakan, hasil skor tetap harus dianggap sementara sampai model asalnya dipastikan atau seluruh vector dibuat ulang.
 
 Untuk menolak vector legacy (misalnya setelah semua vector selesai dibuat ulang menggunakan model yang terverifikasi), set:
 
@@ -72,8 +74,8 @@ Task type kosong (`""`) mempertahankan format vector yang dipakai migrasi dan in
 ## Validasi setelah penerapan
 
 ```powershell
-python -m py_compile retrival\sqlite_collections.py retrival\apply_sqlite_backend.py retrival\retrieval_pipeline.py retrival\semantic_query_understanding.py retrival\semantic_retriever.py userquery\query_embedding.py database\embedding.py
-python -m unittest retrival.test_apply_sqlite_backend retrival.test_sqlite_collections retrival.test_semantic_retriever retrival.test_retrieval_domain_gate retrival.test_retrieval_domain_confidence -v
+python -m py_compile retrival\domain_relevance.py retrival\sqlite_collections.py retrival\apply_sqlite_backend.py retrival\retrieval_pipeline.py retrival\semantic_query_understanding.py retrival\semantic_retriever.py retrival\test_retrieval_v2.py userquery\query_embedding.py database\embedding.py
+python -m unittest retrival.test_apply_sqlite_backend retrival.test_sqlite_collections retrival.test_semantic_retriever retrival.test_domain_relevance retrival.test_retrieval_domain_gate retrival.test_retrieval_domain_confidence -v
 python -m retrival.check_sqlite_index
 ```
 
@@ -89,14 +91,27 @@ Untuk melihat seluruh detail audit (embedding, ranking RRF, alias, subheading, g
 python -m retrival.test_retrieval_v2 "berapa biaya perpanjangan Visa on Arrival?" --verbose
 ```
 
-Threshold awal bersifat konfigurabel dan harus dikalibrasi kembali menggunakan dataset pengujian K1/K2/K3. Contoh konfigurasi awal:
+Threshold awal yang digunakan pada branch ini bersifat konservatif dan belum dikalibrasi dari dataset K1/K2/K3. Nilai default yang dapat diubah melalui `.env`:
 
 ```env
-RETRIEVAL_MIN_CHUNK_SCORE=0.30
-RETRIEVAL_DOMAIN_HEADING_MARGIN=0.01
+RETRIEVAL_MIN_DOMAIN_SCORE=0.55
+RETRIEVAL_MIN_OOD_SCORE=0.55
+RETRIEVAL_DOMAIN_MIN_MARGIN=0.03
+RETRIEVAL_MIN_HEADING_SCORE=0.55
+RETRIEVAL_MIN_ALIAS_SCORE=0.55
+RETRIEVAL_MIN_SUBHEADING_SCORE=0.55
+RETRIEVAL_MIN_CHUNK_SCORE=0.55
+RETRIEVAL_MIN_HEADING_MARGIN=0.02
+RETRIEVAL_ENABLE_GLOBAL_RESCUE=0
 ```
 
-RETRIEVAL_DOMAIN_HEADING_MARGIN mengatur jarak cosine minimum antara Heading teratas dan kandidat kedua agar Heading dapat dianggap dominan. `SemanticRetriever.search()` tetap dijalankan terlebih dahulu untuk setiap pertanyaan valid. Setelah hasil semantic search dan score filtering tersedia, pipeline dapat menahan kandidat dan mengembalikan `out_of_domain` bila intent tidak pasti dan tidak ada Heading dominan. Kandidat tetap tersedia pada `raw_results` dan `candidate_diagnostics` untuk audit, tetapi tidak diteruskan ke LLM. Nilai 0.01 adalah nilai awal yang perlu diuji terhadap distribusi skor K1/K2/K3, bukan batas universal.
+Domain gate membandingkan query dengan prototype semantic keimigrasian dan sejumlah domain non-keimigrasian. Pada penggunaan pertama, sistem membuat embedding untuk 16 teks prototype dan menyimpannya ke `data/.cache/retrieval_domain_vectors.json`; pemanggilan berikutnya memakai cache selama model, task type, dan teks prototype tidak berubah. Hasilnya memiliki tiga status: `IN_DOMAIN`, `OUT_OF_DOMAIN`, dan `UNCERTAIN`. Status `OUT_OF_DOMAIN` melewati SQU Heading/Alias; namun global probe dan `SemanticRetriever.search()` broad tetap berjalan untuk audit. Kandidat hasil OOD tidak pernah diteruskan ke LLM. Status `UNCERTAIN` juga tidak diberi konteks ke LLM kecuali threshold Heading dan bukti pendukung secara independen cukup kuat. Pertanyaan near-OOD yang masih termasuk domain keimigrasian dapat lolos domain gate, tetapi tetap harus mempunyai bukti chunk yang memenuhi threshold.
+
+RRF hanya digunakan untuk mengurutkan kandidat yang sudah lolos threshold absolut. Heading tidak dapat dikonfirmasi hanya karena menjadi peringkat pertama atau karena dua/lebih kanal menempatkannya pada posisi teratas. Heading/Alias harus memenuhi threshold sendiri dan didukung Subheading atau Chunk yang juga melewati threshold. Satu margin Heading (`RETRIEVAL_MIN_HEADING_MARGIN`) dipakai konsisten untuk keputusan dominasi.
+
+Global rescue lintas Heading dinonaktifkan secara default karena dapat memasukkan potongan dari layanan lain yang hanya memiliki skor/rank mirip. Aktifkan `RETRIEVAL_ENABLE_GLOBAL_RESCUE=1` hanya setelah pengujian recall/precision membuktikan manfaatnya; meski aktif, chunk rescue harus berada dalam batas rank dan margin skor yang ditetapkan.
+
+Nilai 0.55/0.02/0.03 adalah titik awal engineering untuk pengujian ulang, bukan nilai universal. Jangan menganggapnya telah terkalibrasi. Gunakan skor aktual 90 pertanyaan K1/K2/K3 untuk mengukur false positive dan false negative, kemudian sesuaikan threshold tanpa mengoptimalkan hanya satu contoh query.
 
 ## Catatan perilaku penting
 
@@ -107,5 +122,8 @@ RETRIEVAL_DOMAIN_HEADING_MARGIN mengatur jarak cosine minimum antara Heading ter
 - `check_sqlite_index` bersifat read-only terhadap konten Knowledge Base. Script ini tidak membuat atau mengubah database Knowledge Base.
 - Adapter tidak membuat database alternatif dan tidak menulis ke `knowledge_base.sqlite3`.
 - Chroma masih dapat dipakai secara eksplisit untuk diagnosis dengan `RetrievalPipeline(storage_backend="chroma")`, tetapi default aplikasi berubah ke SQLite.
-- Skor di bawah `RETRIEVAL_MIN_CHUNK_SCORE` dikeluarkan langsung oleh `SemanticRetriever.search()`. Pencarian semantic utama tetap dijalankan sebelum keputusan domain final; bila tidak ada chunk yang lolos dan probe global juga di bawah threshold, pipeline mengembalikan `out_of_domain`. Jika sinyal intent dan Heading sama-sama tidak meyakinkan, kandidat hasil search juga ditahan dari LLM setelah proses search selesai.
-- Threshold skor adalah heuristik kemiripan, bukan bukti kecukupan jawaban. Pertanyaan near-OOD yang mirip SOP masih dapat lolos threshold dan tetap harus dinilai berdasarkan dukungan konteks.
+- Skor di bawah threshold dikeluarkan sebelum pembatasan Top-K dan pool cap agar chunk lemah tidak memakai slot hasil.
+- Pertanyaan OOD tetap menjalankan global semantic probe dan broad chunk search untuk audit, tetapi Heading ranking dilewati dan semua kandidat ditahan dari LLM.
+- Intent classification tidak digunakan sebagai klasifikasi domain. Pertanyaan dengan bentuk spesifik belum tentu termasuk domain keimigrasian.
+- Threshold cosine adalah heuristik kemiripan, bukan probabilitas dan bukan bukti kecukupan jawaban. Jawaban akhir tetap harus dibatasi pada dukungan konteks Knowledge Base.
+- Vector legacy dapat dipakai hanya sebagai satu model koleksi penuh jika tidak ada vector terverifikasi; peringatan legacy tidak boleh diabaikan untuk evaluasi akademik.
