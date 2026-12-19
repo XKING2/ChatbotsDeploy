@@ -87,6 +87,7 @@ def _append_job(
     input_text: str,
     expected_hash: str | None,
     document_id: str,
+    model: str,
 ) -> None:
     if not isinstance(input_text, str) or not input_text.strip():
         raise RuntimeError(f"Teks embedding kosong: {entity_type} {entity_id}.")
@@ -103,7 +104,7 @@ def _append_job(
         f"""SELECT vector, vector_dimension, input_hash
             FROM {vector_table}
             WHERE {vector_id}=? AND embedding_model=? AND task_type=?""",
-        (entity_id, _ACTIVE_MODEL, TASK_TYPE),
+        (entity_id, model, TASK_TYPE),
     ).fetchone()
 
     if (
@@ -126,9 +127,6 @@ def _append_job(
     })
 
 
-_ACTIVE_MODEL = ""
-
-
 def discover_missing_jobs(
     conn: sqlite3.Connection,
     *,
@@ -136,8 +134,6 @@ def discover_missing_jobs(
     target: str = "all",
 ) -> list[dict[str, Any]]:
     """Reconstruct exact ingestion text, verify hashes, and list missing model vectors."""
-    global _ACTIVE_MODEL
-    _ACTIVE_MODEL = model
     document = _active_document(conn)
     document_id = str(document["document_id"])
     jobs: list[dict[str, Any]] = []
@@ -163,6 +159,7 @@ def discover_missing_jobs(
                 input_text=str(row["retrieval_text"] or ""),
                 expected_hash=row["embedding_input_hash"],
                 document_id=document_id,
+                model=model,
             )
 
     if target in {"all", "metadata"}:
@@ -223,6 +220,7 @@ def discover_missing_jobs(
                 input_text=input_text,
                 expected_hash=row["embedding_input_hash"],
                 document_id=document_id,
+                model=model,
             )
 
         # Current active Subheading masters.
@@ -261,6 +259,7 @@ def discover_missing_jobs(
                 input_text=input_text,
                 expected_hash=stored_hash,
                 document_id=document_id,
+                model=model,
             )
 
         # Alias records used by the active document only.
@@ -311,6 +310,7 @@ def discover_missing_jobs(
                 input_text=input_text,
                 expected_hash=row["embedding_input_hash"],
                 document_id=document_id,
+                model=model,
             )
 
     return jobs
