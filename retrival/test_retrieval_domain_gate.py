@@ -108,6 +108,7 @@ class RetrievalDomainGateTests(unittest.TestCase):
         result = pipeline.retrieve("Bagaimana cara memperbaiki motherboard laptop?")
 
         self.assertEqual(result["status"], "out_of_domain")
+        self.assertEqual(result["query_scope"], "out_of_domain")
         self.assertFalse(result["found"])
         self.assertEqual(result["query_plan"]["domain_status"], "OUT_OF_DOMAIN")
         self.assertEqual(result["query_plan"]["entities"], [])
@@ -125,6 +126,7 @@ class RetrievalDomainGateTests(unittest.TestCase):
         result = pipeline.retrieve("Pertanyaan yang domainnya belum jelas.")
 
         self.assertEqual(result["status"], "domain_uncertain")
+        self.assertEqual(result["query_scope"], "domain_uncertain")
         self.assertFalse(result["found"])
         self.assertEqual(result["query_plan"]["domain_status"], "UNCERTAIN")
         self.assertTrue(result["candidate_diagnostics"]["semantic_search_executed"])
