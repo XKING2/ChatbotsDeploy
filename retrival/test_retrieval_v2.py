@@ -4,7 +4,6 @@ import argparse
 import json
 import math
 import os
-import sys
 import time
 import traceback
 from typing import Any
@@ -14,9 +13,9 @@ DEFAULT_QUESTION = "apa saja layanan yang ada di kantor imigrasi"
 
 
 def print_separator(title: str) -> None:
-    print("\n" + "=" * 92)
+    print("\n" + "=" * 72)
     print(title)
-    print("=" * 92)
+    print("=" * 72)
 
 
 def clip(value: Any, limit: int = 180) -> str:
@@ -36,13 +35,119 @@ def fmt(value: Any, digits: int = 6) -> str:
 def safe_count(collection, label: str) -> str:
     try:
         return str(collection.count())
-    except Exception as exc:  # pragma: no cover - depends on live ChromaDB
+    except Exception as exc:  # pragma: no cover - depends on live SQLite/ChromaDB
         return f"ERROR: {type(exc).__name__}: {exc}"
 
 
+def chunk_items(items: list[dict] | None) -> list[dict]:
+    return [
+        item for item in (items or [])
+        if isinstance(item, dict) and item.get("type") == "chunk"
+    ]
+
+
+def print_retrieval_summary(question: str, result: dict, wall_time: float) -> None:
+    """Cetak hasil utama retrieval dalam tiga blok yang mudah dibaca."""
+    plan = result.get("query_plan") or {}
+    diagnostics = result.get("candidate_diagnostics") or {}
+    status = str(result.get("status") or "unknown").lower()
+    ranking = plan.get("heading_ranking") or []
+    entities = plan.get("entities") or []
+    is_out_of_domain = (
+        status == "out_of_domain"
+        or str(plan.get("domain_status") or "").upper() == "OUT_OF_DOMAIN"
+        or bool(diagnostics.get("domain_rejection_reason"))
+    )
+
+    print_separator("RETRIEVAL TEST RESULT")
+    print(f"Query                : {question}")
+
+    print("\nHEADING SEMANTIC SEARCH")
+    print("-" * 56)
+    if ranking:
+        for index, row in enumerate(ranking[:3], start=1):
+            score = row.get("name_similarity")
+            if score is None:
+                score = row.get("similarity")
+            print(
+                f"{index}. {clip(row.get('heading') or row.get('heading_id'), 58)}"
+                f" | cosine={fmt(score, 5)}"
+            )
+    elif plan.get("top_heading"):
+        print(
+            f"1. {clip(plan.get('top_heading'), 58)}"
+            f" | cosine={fmt(plan.get('top_heading_similarity'), 5)}"
+        )
+    else:
+        print("Tidak ada kandidat Heading.")
+
+    print("\nHEADING VALIDATION")
+    print("-" * 56)
+    if is_out_of_domain:
+        selected_heading = "NONE"
+        validation = "REJECTED"
+        domain_relevance = "OUT-OF-DOMAIN"
+    elif entities:
+        selected_heading = " | ".join(
+            str(item.get("heading") or item.get("heading_id") or "-")
+            for item in entities
+        )
+        validation = "CONFIRMED"
+        domain_relevance = "IN-DOMAIN"
+    else:
+        selected_heading = "NONE"
+        validation = "NOT CONFIRMED"
+        domain_relevance = (
+            "IN-DOMAIN"
+            if result.get("domain_relevant") is True
+            else "NOT CONFIRMED"
+        )
+
+    print(f"Selected Heading     : {selected_heading}")
+    print(f"Validation           : {validation}")
+    print(f"Domain Relevance     : {domain_relevance}")
+
+    reason = (
+        diagnostics.get("domain_rejection_reason")
+        or plan.get("domain_rejection_reason")
+        or plan.get("resolution_reason_label")
+        or plan.get("resolution_reason")
+    )
+    if reason:
+        print(f"Validation Reason    : {reason}")
+
+    print("\nCHUNK SEMANTIC SEARCH")
+    print("-" * 56)
+    scope = result.get("query_scope") or plan.get("query_scope") or "-"
+    if is_out_of_domain:
+        previous_scope = plan.get("resolved_scope_before_domain_gate")
+        if previous_scope:
+            scope = f"OUT_OF_DOMAIN (candidate scope: {previous_scope})"
+        else:
+            scope = "OUT_OF_DOMAIN"
+
+    retrieved_count = diagnostics.get("score_filtered_candidate_count")
+    if retrieved_count is None:
+        retrieved_count = diagnostics.get("semantic_search_candidate_count")
+    if retrieved_count is None:
+        retrieved_count = diagnostics.get("candidate_count")
+    if retrieved_count is None:
+        retrieved_count = len(chunk_items(result.get("raw_results")))
+
+    final_context_count = len(chunk_items(result.get("relevant_chunks")))
+    if not result.get("relevant_chunks"):
+        final_context_count = int(diagnostics.get("final_chunk_count") or 0)
+
+    print(f"Search Scope         : {str(scope).upper()}")
+    print(f"Retrieved Chunks     : {retrieved_count}")
+    print(f"Final Context        : {final_context_count}")
+    print(f"Retrieval Status     : {status.upper()}")
+    print(f"Total Time           : {wall_time:.3f}s")
+
+
 def print_entity_matches(understanding, query_embedding, limit: int = 12) -> None:
-    """Tampilkan kecocokan heading/alias sebelum keputusan scope."""
-    print_separator("TOP HEADING / ALIAS MATCHES — BEFORE SCOPE DECISION")
+    """Tampilkan kecocokan heading/alias berdasarkan cosine sebelum validasi."""
+    print_separator("TOP HEADING / ALIAS MATCHES — VERBOSE")
     records = understanding._records.get("entity", [])
     best_by_heading = {}
     for record in records:
@@ -80,7 +185,7 @@ def print_facet_matches(
     understanding, query_embedding, allowed_heading_ids=None, limit: int = 15
 ) -> None:
     """Tampilkan kecocokan subheading sebelum threshold/filter."""
-    print_separator("TOP SUBHEADING / FACET MATCHES — BEFORE SCOPE FILTER")
+    print_separator("TOP SUBHEADING / FACET MATCHES — VERBOSE")
     allowed = set(allowed_heading_ids or [])
     rows_by_key = {}
     for record in understanding._records.get("facet", []):
@@ -116,7 +221,7 @@ def print_facet_matches(
 
 
 def print_heading_ranking(plan: dict) -> None:
-    print_separator("HEADING RANKING — RRF 3 CHANNELS")
+    print_separator("HEADING RANKING — RRF 3 CHANNELS — VERBOSE")
     rows = plan.get("heading_ranking") or []
     if not rows:
         print("Tidak ada ranking heading dalam query plan.")
@@ -160,7 +265,40 @@ def print_chunk_list(title: str, items: list[dict], limit: int = 12) -> None:
         print(f"    content      : {clip(item.get('content'), 340)}")
 
 
-def print_plan(plan: dict, result: dict) -> None:
+def print_verbose_diagnostics(
+    pipeline,
+    result: dict,
+    query_embedding,
+    embedding_events: list[dict],
+    captured_probe: list[dict],
+    args,
+    wall_time: float,
+) -> None:
+    """Cetak rincian lama hanya ketika opsi --verbose digunakan."""
+    print_separator("VERBOSE RETRIEVAL DIAGNOSTICS")
+    print(f"Heading records   : {safe_count(pipeline.heading_collection, 'heading')}")
+    print(f"Chunk records     : {safe_count(pipeline.chunk_collection, 'chunk')}")
+
+    print_separator("EMBEDDING CALLS")
+    if not embedding_events:
+        print("Tidak ada pemanggilan embedding yang tertangkap.")
+    for index, event in enumerate(embedding_events, start=1):
+        print(
+            f"{index}. {event['label']} | success={event['success']} "
+            f"| dimension={event['dimension']} | time={event['seconds']:.3f}s"
+        )
+        if event["label"] == "INTENT_REFERENCE":
+            print(f"   reference: {clip(event['text'], 220)}")
+    if query_embedding is not None:
+        print(f"Query embedding dimension: {len(query_embedding)}")
+        if args.show_vector_norm:
+            norm = math.sqrt(sum(float(value) ** 2 for value in query_embedding))
+            print(f"Query embedding L2 norm  : {norm:.6f}")
+    else:
+        print("Query embedding: FAILED / None")
+
+    plan = result.get("query_plan") or {}
+    print_heading_ranking(plan)
     print_separator("SEMANTIC QUERY UNDERSTANDING — QUERY PLAN")
     print(f"Predicted scope     : {result.get('query_scope')}")
     print(f"Resolution reason   : {plan.get('resolution_reason')}")
@@ -169,24 +307,7 @@ def print_plan(plan: dict, result: dict) -> None:
     print(f"Intent margin       : {fmt(plan.get('intent_margin'), 5)}")
     print(f"Intent uncertain    : {plan.get('uncertain_intent')}")
     print(f"Uncertainty reasons : {plan.get('uncertainty_reasons')}")
-    print(f"Scope warning       : {plan.get('scope_warning')}")
     print(f"Thresholds          : {plan.get('thresholds')}")
-
-    print_separator("INTENT SIMILARITY SCORES")
-    intent_scores = plan.get("intent_scores") or {}
-    if not intent_scores:
-        print("Skor intent tidak tersedia.")
-    else:
-        for intent, score in sorted(
-            intent_scores.items(),
-            key=lambda pair: pair[1]
-            if pair[1] is not None
-            else float("-inf"),
-            reverse=True,
-        ):
-            print(f"{intent:<14} : {fmt(score, 6)}")
-
-    print_heading_ranking(plan)
 
     print_separator("SELECTED ENTITIES / SERVICES")
     entities = plan.get("entities") or []
@@ -212,12 +333,53 @@ def print_plan(plan: dict, result: dict) -> None:
             f"| similarity={fmt(facet.get('similarity'), 5)}"
         )
 
+    if query_embedding is not None:
+        print_entity_matches(pipeline.understanding, query_embedding)
+        print_facet_matches(
+            pipeline.understanding,
+            query_embedding,
+            allowed_heading_ids=plan.get("entity_ids") or [],
+        )
+
+    print_chunk_list(
+        "GLOBAL PROBE — TOP CHUNKS BEFORE SCOPE SELECTION",
+        captured_probe,
+        limit=args.show_probe,
+    )
+    print_chunk_list(
+        "SEMANTIC CANDIDATES — AFTER SCORE THRESHOLD",
+        result.get("raw_results") or [],
+        limit=max(args.top_k * 2, args.show_probe),
+    )
+    print_chunk_list(
+        "FINAL RETRIEVED CONTEXTS / RAGAS",
+        result.get("relevant_chunks") or [],
+        limit=args.top_k,
+    )
+
+    print_separator("SCORE THRESHOLD DIAGNOSTICS")
+    diagnostics = result.get("candidate_diagnostics") or {}
+    print(f"Minimum score threshold : {fmt(diagnostics.get('min_score_threshold'), 5)}")
+    print(f"Best global probe score : {fmt(diagnostics.get('best_probe_score'), 5)}")
+    print(f"Chunks after filtering  : {diagnostics.get('score_filtered_candidate_count', '-')}")
+    print(json.dumps(diagnostics, ensure_ascii=False, indent=2))
+
+    print_separator("FINAL STATUS & TIMINGS")
+    print(f"Found             : {result.get('found')}")
+    print(f"Status            : {result.get('status')}")
+    print(f"Domain relevant   : {result.get('domain_relevant')}")
+    print(f"Retrieval found   : {result.get('retrieval_found')}")
+    print(f"Search errors     : {result.get('search_errors')}")
+    for name, seconds in (result.get("timings") or {}).items():
+        print(f"{name:<28}: {float(seconds):.3f}s")
+    print(f"Total wall time      : {wall_time:.3f}s")
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(
         description=(
-            "Diagnostic runner satu pertanyaan untuk Retrieval V2 Fixed. "
-            "Script ini mengikuti interface RetrievalPipeline pada paket terbaru."
+            "Diagnostic runner satu pertanyaan untuk Retrieval V2. "
+            "Output utama ringkas; gunakan --verbose untuk detail audit."
         )
     )
     parser.add_argument(
@@ -228,7 +390,7 @@ def main() -> int:
         "--show-probe",
         type=int,
         default=12,
-        help="Jumlah kandidat probe global yang ditampilkan (default: 12).",
+        help="Jumlah kandidat probe global yang ditampilkan saat --verbose.",
     )
     parser.add_argument(
         "--traceback",
@@ -238,7 +400,12 @@ def main() -> int:
     parser.add_argument(
         "--show-vector-norm",
         action="store_true",
-        help="Tampilkan norm embedding query (vektor lengkap tidak dicetak).",
+        help="Tampilkan norm embedding query (vektor lengkap tidak dicetak); gunakan dengan --verbose.",
+    )
+    parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="Tampilkan seluruh diagnostik teknis retrieval setelah ringkasan utama.",
     )
     args = parser.parse_args()
 
@@ -258,11 +425,6 @@ def main() -> int:
             traceback.print_exc()
         return 2
 
-    print_separator("RETRIEVAL V2 FIXED — SINGLE QUESTION DIAGNOSTIC")
-    print(f"Question          : {question}")
-    print(f"Requested top-k   : {args.top_k}")
-    print(f"Minimum score     : {os.getenv('RETRIEVAL_MIN_CHUNK_SCORE', '0.30')}")
-
     try:
         pipeline = RetrievalPipeline(top_k=args.top_k, storage_backend="sqlite")
     except Exception as exc:
@@ -270,9 +432,6 @@ def main() -> int:
         if args.traceback:
             traceback.print_exc()
         return 3
-
-    print(f"Heading records   : {safe_count(pipeline.heading_collection, 'heading')}")
-    print(f"Chunk records     : {safe_count(pipeline.chunk_collection, 'chunk')}")
 
     # Instrument embedding calls without changing the retrieval algorithm.
     original_embedding_fn = pipeline.embedding_fn
@@ -305,7 +464,7 @@ def main() -> int:
     pipeline.embedding_fn = traced_embedding
     pipeline.understanding.embedding_fn = traced_embedding
 
-    # Capture the exact global probe used by the pipeline (no extra Chroma query).
+    # Capture the exact global probe used by the pipeline (no extra database query).
     original_probe = pipeline.retriever.probe
     captured_probe = {"rows": []}
 
@@ -316,21 +475,6 @@ def main() -> int:
 
     pipeline.retriever.probe = traced_probe
 
-    # Compatible with Retrieval_V2_Fixed: normalizer_fn is the public callable;
-    # this version intentionally does not expose the old pipeline._normalize().
-    print_separator("QUERY PREPARATION")
-    print(f"Original question  : {question}")
-    try:
-        normalized = pipeline.normalizer_fn(question)
-        print(f"Normalized query   : {normalized}")
-        print("Embedding input    : original question (pipeline.retrieve embeds question as received)")
-    except Exception as exc:
-        print(f"[NORMALIZATION ERROR] {type(exc).__name__}: {exc}")
-        if args.traceback:
-            traceback.print_exc()
-        return 4
-
-    started = time.perf_counter()
     try:
         result = pipeline.retrieve(question, top_k=args.top_k)
     except Exception as exc:
@@ -338,101 +482,37 @@ def main() -> int:
         if args.traceback:
             traceback.print_exc()
         return 5
-    wall_time = time.perf_counter() - started
+    wall_time = time.perf_counter() - (
+        # RetrievalPipeline already includes its internal timings; this wall timer
+        # is kept separately for the end-to-end diagnostic runner.
+        getattr(pipeline, "_diagnostic_started_at", time.perf_counter())
+    ) if hasattr(pipeline, "_diagnostic_started_at") else float(
+        (result.get("timings") or {}).get("retrieval_total") or 0.0
+    )
+
+    # Use the recorded retrieval duration when no external timer is exposed.
+    if wall_time <= 0:
+        wall_time = float((result.get("timings") or {}).get("retrieval_total") or 0.0)
 
     query_embedding = captured_query_embedding["value"]
-    print_separator("EMBEDDING CALLS")
-    if not embedding_events:
-        print("Tidak ada pemanggilan embedding yang tertangkap.")
-    for index, event in enumerate(embedding_events, start=1):
-        print(
-            f"{index}. {event['label']} | success={event['success']} "
-            f"| dimension={event['dimension']} | time={event['seconds']:.3f}s"
+    print_retrieval_summary(question, result, wall_time)
+
+    if args.verbose:
+        print_verbose_diagnostics(
+            pipeline=pipeline,
+            result=result,
+            query_embedding=query_embedding,
+            embedding_events=embedding_events,
+            captured_probe=captured_probe["rows"],
+            args=args,
+            wall_time=wall_time,
         )
-        if event["label"] == "INTENT_REFERENCE":
-            print(f"   reference: {clip(event['text'], 220)}")
-    if query_embedding is not None:
-        print(f"Query embedding dimension: {len(query_embedding)}")
-        if args.show_vector_norm:
-            norm = math.sqrt(sum(float(value) ** 2 for value in query_embedding))
-            print(f"Query embedding L2 norm  : {norm:.6f}")
-    else:
-        print("Query embedding: FAILED / None")
-
-    plan = result.get("query_plan") or {}
-    print_plan(plan, result)
-
-    if query_embedding is not None:
-        print_entity_matches(pipeline.understanding, query_embedding)
-        print_facet_matches(
-            pipeline.understanding,
-            query_embedding,
-            allowed_heading_ids=plan.get("entity_ids") or [],
-        )
-
-    print_chunk_list(
-        "GLOBAL PROBE — TOP CHUNKS BEFORE SCOPE SELECTION",
-        captured_probe["rows"],
-        limit=args.show_probe,
-    )
-
-    candidates = result.get("raw_results") or []
-    relevant = result.get("relevant_chunks") or []
-    print_chunk_list(
-        "SEMANTIC CANDIDATES — AFTER SCORE THRESHOLD",
-        candidates,
-        limit=max(args.top_k * 2, args.show_probe),
-    )
-    print_chunk_list(
-        "FINAL RETRIEVED CONTEXTS / RAGAS",
-        relevant,
-        limit=args.top_k,
-    )
-
-    print_separator("FINAL RETRIEVED CONTEXT SUMMARY")
-    total_chars = 0
-    for index, item in enumerate(relevant, start=1):
-        content = str(item.get("content") or "")
-        total_chars += len(content)
-        print(
-            f"{index}. type={item.get('type', 'chunk')} "
-            f"| {clip(item.get('heading'), 55)} "
-            f"| {clip(item.get('subheading'), 55)} "
-            f"| chunk_id={item.get('id')} | chars={len(content)}"
-        )
-    print(f"Total contexts={len(relevant)} | total characters={total_chars}")
-
-    best = result.get("best_candidate")
-    print_separator("BEST CANDIDATE")
-    if best:
-        print(f"ID         : {best.get('id')}")
-        print(f"Type       : {best.get('type', 'chunk')}")
-        print(f"Score      : {fmt(best.get('score'), 6)}")
-        print(f"Heading    : {best.get('heading')}")
-        print(f"Subheading : {best.get('subheading')}")
-        print(f"Content    : {clip(best.get('content'), 600)}")
-    else:
-        print("Tidak ada best candidate.")
-
-    print_separator("SCORE THRESHOLD DIAGNOSTICS")
-    diagnostics = result.get("candidate_diagnostics") or {}
-    print(f"Minimum score threshold : {fmt(diagnostics.get('min_score_threshold'), 5)}")
-    print(f"Best global probe score : {fmt(diagnostics.get('best_probe_score'), 5)}")
-    print(f"Chunks after filtering  : {diagnostics.get('score_filtered_candidate_count', '-')}")
-    print(json.dumps(diagnostics, ensure_ascii=False, indent=2))
-
-    print_separator("FINAL STATUS & TIMINGS")
-    print(f"Found             : {result.get('found')}")
-    print(f"Status            : {result.get('status')}")
-    print(f"Domain relevant   : {result.get('domain_relevant')}")
-    print(f"Retrieval found   : {result.get('retrieval_found')}")
-    print(f"Search errors     : {result.get('search_errors')}")
-    for name, seconds in (result.get("timings") or {}).items():
-        print(f"{name:<22}: {float(seconds):.3f}s")
-    print(f"Total wall time      : {wall_time:.3f}s")
 
     print_separator("END — ONE QUESTION TEST")
-    print("Simpan/copy output ini untuk audit query ini sebelum lanjut ke pertanyaan berikutnya.")
+    if args.verbose:
+        print("Output ringkas di atas dapat dipakai untuk laporan; bagian verbose menyimpan detail audit.")
+    else:
+        print("Gunakan --verbose untuk melihat kandidat, chunk, skor, dan diagnostik lengkap.")
     return 0 if result.get("status") in {"found", "not_found", "out_of_domain"} else 6
 
 
