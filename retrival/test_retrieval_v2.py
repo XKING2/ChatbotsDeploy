@@ -67,7 +67,9 @@ def print_retrieval_summary(question: str, result: dict, wall_time: float) -> No
     print("Top Heading Candidate  :")
     if ranking:
         for index, row in enumerate(ranking[:3], start=1):
-            score = row.get("name_similarity")
+            score = row.get("raw_name_similarity")
+            if score is None:
+                score = row.get("name_similarity")
             if score is None:
                 score = row.get("similarity")
             print(
@@ -237,7 +239,7 @@ def print_heading_ranking(plan: dict) -> None:
         print(
             f"{index:>2}. RRF={fmt(row.get('rrf_score'), 6)} "
             f"| cosine={fmt(row.get('similarity'), 5)} "
-            f"| name_cosine={fmt(row.get('name_similarity'), 5)} "
+            f"| qualified_name_cosine={fmt(row.get('name_similarity'), 5)} "
             f"| raw_name_cosine={fmt(row.get('raw_name_similarity'), 5)} "
             f"| agreeing_channels={row.get('agreeing_channels')} "
             f"| confirmed={row.get('heading_confirmed')}"
