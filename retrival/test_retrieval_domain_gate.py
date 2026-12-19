@@ -44,7 +44,39 @@ class StubDomainGate:
         }
 
 
+class ModelDiagnosticHeadingCollection(EmptyHeadingCollection):
+    def diagnostics(self):
+        return {"embedding_models": ["embedding-model-A"]}
+
+
+class ModelDiagnosticChunkCollection(HighScoreChunkCollection):
+    def diagnostics(self):
+        return {"embedding_models": ["embedding-model-B"]}
+
+
 class RetrievalDomainGateTests(unittest.TestCase):
+    def test_pipeline_rejects_mixed_heading_and_chunk_embedding_models(self):
+        with self.assertRaisesRegex(RuntimeError, "tidak konsisten"):
+            RetrievalPipeline(
+                heading_collection=ModelDiagnosticHeadingCollection(),
+                chunk_collection=ModelDiagnosticChunkCollection(),
+                embedding_fn=lambda _question: [1.0, 0.0],
+                normalizer_fn=lambda question: question,
+                domain_gate=StubDomainGate("IN_DOMAIN"),
+            )
+
+    def test_squ_uses_the_same_chunk_threshold_as_semantic_retriever(self):
+        pipeline = RetrievalPipeline(
+            heading_collection=EmptyHeadingCollection(),
+            chunk_collection=HighScoreChunkCollection(),
+            embedding_fn=lambda _question: [1.0, 0.0],
+            normalizer_fn=lambda question: question,
+            retriever_options={"min_score_threshold": 0.37},
+            domain_gate=StubDomainGate("IN_DOMAIN"),
+        )
+        self.assertAlmostEqual(pipeline.retriever.min_score_threshold, 0.37)
+        self.assertAlmostEqual(pipeline.understanding.chunk_min_similarity, 0.37)
+
     def _make_pipeline(self, domain_status):
         return RetrievalPipeline(
             heading_collection=EmptyHeadingCollection(),
