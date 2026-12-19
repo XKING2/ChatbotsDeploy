@@ -136,6 +136,7 @@ class SemanticQueryUnderstanding:
         intent_min_margin: float = 0.01,
         entity_min_similarity: Optional[float] = None,
         facet_min_similarity: Optional[float] = None,
+        chunk_min_similarity: Optional[float] = None,
         max_entities: int = 3,
         max_facets: int = 4,
         intent_cache_path: Optional[str] = None,
@@ -174,9 +175,9 @@ class SemanticQueryUnderstanding:
             os.getenv("RETRIEVAL_MIN_ALIAS_SCORE", str(self.entity_min_similarity))
         )
         self.facet_min_similarity = float(facet_min_similarity)
-        self.chunk_min_similarity = float(
-            os.getenv("RETRIEVAL_MIN_CHUNK_SCORE", "0.55")
-        )
+        if chunk_min_similarity is None:
+            chunk_min_similarity = os.getenv("RETRIEVAL_MIN_CHUNK_SCORE", "0.55")
+        self.chunk_min_similarity = float(chunk_min_similarity)
         for name, value in (
             ("RETRIEVAL_MIN_HEADING_SCORE", self.entity_min_similarity),
             ("RETRIEVAL_MIN_ALIAS_SCORE", self.alias_min_similarity),
