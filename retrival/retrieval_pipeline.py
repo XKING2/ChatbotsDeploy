@@ -370,6 +370,7 @@ class RetrievalPipeline:
         # 7b. Final domain decision AFTER the core semantic chunk search.
         # SemanticRetriever.search() must run even when the probe/intent signals
         # are weak; its filtered candidates remain available for audit below.
+        domain_validation_started = clock()
         domain_rejection_reason = None
         if not has_previous_conversation_context:
             if (
@@ -397,10 +398,7 @@ class RetrievalPipeline:
                 "semantic_search_executed": True,
                 "semantic_search_candidate_count": len(ranked_chunks),
             })
-            timings["domain_validation_after_search"] = clock() - started - sum(
-                value for key, value in timings.items()
-                if key not in {"retrieval_total", "domain_validation_after_search"}
-            )
+            timings["domain_validation_after_search"] = clock() - domain_validation_started
             terminal_note(
                 "Semantic search sudah dijalankan. Hasil kandidat ditahan dari LLM "
                 "karena pemeriksaan domain tidak memperoleh bukti yang cukup kuat.",
