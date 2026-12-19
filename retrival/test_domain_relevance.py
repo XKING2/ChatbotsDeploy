@@ -23,7 +23,7 @@ class SemanticDomainGateTests(unittest.TestCase):
             min_domain_similarity=0.55,
             min_out_domain_similarity=0.55,
             min_margin=0.03,
-            cache_path=None,
+            cache_path='',
         )
 
     def test_strong_immigration_semantic_match_is_in_domain(self):
@@ -48,7 +48,7 @@ class SemanticDomainGateTests(unittest.TestCase):
             SemanticDomainGate(
                 embedding_fn=PrototypeEmbedding(),
                 min_domain_similarity=1.2,
-                cache_path=None,
+                cache_path='',
             )
 
 
