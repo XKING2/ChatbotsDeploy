@@ -106,7 +106,7 @@ class RetrievalDomainConfidenceTests(unittest.TestCase):
             retriever_options={"min_score_threshold": 0.30},
         )
 
-    def test_uncertain_query_without_dominant_heading_exits_before_scoped_retrieval(self):
+    def test_uncertain_query_without_dominant_heading_is_rejected_after_semantic_search(self):
         pipeline = self._make_pipeline()
         plan = {
             "query_scope": "broad",
@@ -130,10 +130,15 @@ class RetrievalDomainConfidenceTests(unittest.TestCase):
         }
         pipeline.understanding.analyze = lambda *_args, **_kwargs: plan
 
-        def should_not_run(*_args, **_kwargs):
-            raise AssertionError("Scoped retrieval must stop when domain confidence is low.")
+        search_calls = []
+        original_search = pipeline.retriever.search
 
-        pipeline.retriever.search = should_not_run
+        def tracked_search(*args, **kwargs):
+            rows = original_search(*args, **kwargs)
+            search_calls.append(rows)
+            return rows
+
+        pipeline.retriever.search = tracked_search
         result = pipeline.retrieve("Bagaimana cara memperbaiki motherboard laptop?")
 
         self.assertEqual(result["status"], "out_of_domain")
@@ -146,6 +151,14 @@ class RetrievalDomainConfidenceTests(unittest.TestCase):
         self.assertAlmostEqual(result["candidate_diagnostics"]["best_probe_score"], 0.48386, places=4)
         self.assertAlmostEqual(result["candidate_diagnostics"]["min_score_threshold"], 0.30)
         self.assertEqual(result["candidate_diagnostics"]["final_chunk_count"], 0)
+        self.assertEqual(len(search_calls), 1)
+        self.assertEqual(len(search_calls[0]), 1)
+        self.assertTrue(result["candidate_diagnostics"]["semantic_search_executed"])
+        self.assertEqual(result["candidate_diagnostics"]["semantic_search_candidate_count"], 1)
+        self.assertEqual(len(result["raw_results"]), 1)
+        self.assertEqual(result["relevant_chunks"], [])
+        self.assertIn("semantic_retrieval", result["timings"])
+        self.assertIn("domain_validation_after_search", result["timings"])
 
     def test_follow_up_with_previous_immigration_context_is_not_rejected_as_ood(self):
         pipeline = self._make_pipeline()
