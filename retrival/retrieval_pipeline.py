@@ -246,6 +246,18 @@ class RetrievalPipeline:
             )
         timings["probe"] = clock() - mark
 
+        # A short follow-up may have weak standalone similarity. Preserve the
+        # conversation context rather than classifying it as out-of-domain.
+        has_previous_conversation_context = any(
+            value is not None and str(value).strip()
+            for value in (
+                previous_heading,
+                previous_heading_id,
+                previous_question,
+                previous_context,
+            )
+        )
+
         # 4. Domain gate driven by the best global semantic chunk score.
         # Related-but-unsupported immigration questions can still pass this
         # gate; their answerability is assessed from the retrieved evidence.
@@ -272,7 +284,11 @@ class RetrievalPipeline:
             )
         timings["domain_detection"] = clock() - mark
 
-        if best_probe_score is not None and best_probe_score < threshold:
+        if (
+            best_probe_score is not None
+            and best_probe_score < threshold
+            and not has_previous_conversation_context
+        ):
             timings["retrieval_total"] = clock() - started
             terminal_note(
                 "Skor semantic tertinggi berada di bawah threshold. Retrieval lanjutan dan pemanggilan LLM dilewati.",
@@ -334,15 +350,6 @@ class RetrievalPipeline:
         uncertain_non_global_intent = (
             bool(plan.get("uncertain_intent"))
             and plan.get("predicted_intent") != "global"
-        )
-        has_previous_conversation_context = any(
-            value is not None and str(value).strip()
-            for value in (
-                previous_heading,
-                previous_heading_id,
-                previous_question,
-                previous_context,
-            )
         )
         if (
             uncertain_non_global_intent
