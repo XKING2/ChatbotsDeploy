@@ -6,6 +6,7 @@ from retrival.retrieval_pipeline import RetrievalPipeline
 from LLM.context_formatter import format_context
 from LLM.prompt_builder import build_prompt
 from LLM.generator import generate_answer, LLMUnavailableError
+from LLM.evidence_verifier import verify_evidence
 from LLM.rate_limiter import RateLimiter
 from util.terminal_report import (
     terminal_detail, terminal_note, terminal_retrieval, terminal_section,
@@ -116,8 +117,11 @@ def _context_has_content(context):
 
 
 class ImmigrationChatbot:
-    def __init__(self, retrieval_pipeline=None):
+    def __init__(self, retrieval_pipeline=None, evidence_verifier=None):
         self.retrieval_pipeline = retrieval_pipeline or RetrievalPipeline()
+        # Verifikasi bukti wajib aktif secara default. Dependency injection hanya
+        # disediakan agar perilaku dapat diuji tanpa memanggil API Gemini.
+        self.evidence_verifier = evidence_verifier or verify_evidence
         self.rate_limiter = RateLimiter(max_requests=5, period=60)
 
     @with_terminal_report
@@ -187,7 +191,9 @@ class ImmigrationChatbot:
             "Pertanyaan lanjutan" if previous_question or previous_answer else "Pertanyaan baru",
         )
 
-        t_format = t_rate_wait = t_llm = 0.0
+        t_format = t_evidence = t_rate_wait = t_llm = 0.0
+        evidence_verification = None
+        llm_generation_called = False
         found = bool(retrieval_result.get("found"))
         retrieval_status = retrieval_result.get("status") or "not_found"
         status = retrieval_status
@@ -254,55 +260,119 @@ class ImmigrationChatbot:
                     level="warning",
                 )
             else:
-                with terminal_stage(
-                    "Menyusun prompt dan aturan jawaban",
-                    "Menggabungkan pertanyaan pengguna, riwayat percakapan yang relevan, context JSON, aturan bahasa, instruksi scope, dan batasan agar Gemini menjawab berdasarkan bukti.",
-                    component="LLM.prompt_builder.build_prompt()",
-                ):
-                    prompt = build_prompt(
-                        question=effective_question,
-                        context=context,
-                        previous_question=previous_question,
-                        previous_answer=previous_answer,
-                    )
-                    terminal_detail("Ukuran prompt akhir", f"{len(prompt):,} karakter")
-                    terminal_detail("Context yang disertakan", f"{len(context):,} karakter")
-                    terminal_detail("Pertanyaan disertakan", f"{len(effective_question):,} karakter")
-                    terminal_detail("Riwayat percakapan disertakan", "Ya" if previous_question or previous_answer else "Tidak")
-
-                with terminal_stage(
-                    "Mengatur antrean dan batas permintaan API",
-                    "Memastikan permintaan tidak melampaui batas frekuensi pemanggilan layanan AI yang ditetapkan aplikasi.",
-                    component="RateLimiter.wait()",
-                ):
-                    t_mark = time.perf_counter()
-                    self.rate_limiter.wait()
-                    t_rate_wait = time.perf_counter() - t_mark
-
-                with terminal_stage(
-                    "Generasi jawaban oleh Gemini",
-                    "Prompt dikirim ke model Gemini. Model membaca pertanyaan dan bukti dalam context, kemudian menghasilkan jawaban dalam bahasa pengguna.",
-                    component="LLM.generator.generate_answer() -> Gemini API",
-                ):
-                    t_mark = time.perf_counter()
-                    try:
-                        answer = generate_answer(prompt)
-                        status = "found"
-                        terminal_detail("Status generasi", "Berhasil")
-                        terminal_detail("Panjang jawaban", f"{len(answer)} karakter")
-                    except LLMUnavailableError as exc:
-                        terminal_note(
-                            f"Layanan AI tidak tersedia: {exc}",
-                            level="error",
+                # Chunk yang lolos cosine threshold belum otomatis membuktikan
+                # bahwa jawaban yang diminta tersedia. Periksa entailment sebelum
+                # generasi jawaban final.
+                try:
+                    with terminal_stage(
+                        "Evidence Sufficiency Gate",
+                        "Memeriksa apakah isi Chunk benar-benar mendukung setiap aspek pertanyaan. Kemiripan topik saja tidak cukup untuk mengizinkan generasi.",
+                        component="LLM.evidence_verifier.verify_evidence()",
+                    ):
+                        t_mark = time.perf_counter()
+                        evidence_verification = self.evidence_verifier(
+                            effective_question, context
                         )
-                        answer = SEARCH_ERROR_MESSAGE
+                        t_evidence = time.perf_counter() - t_mark
+                        if not isinstance(evidence_verification, dict):
+                            raise ValueError("Evidence verifier tidak mengembalikan objek keputusan.")
+                        evidence_decision = str(
+                            evidence_verification.get("decision") or ""
+                        ).upper()
+                        if evidence_decision not in {"SUFFICIENT", "PARTIAL", "INSUFFICIENT"}:
+                            raise ValueError("Keputusan Evidence Sufficiency Gate tidak valid.")
+                        terminal_detail("Evidence decision", evidence_decision)
+                        terminal_detail(
+                            "Aspek didukung",
+                            ", ".join(evidence_verification.get("supported_aspects") or []) or "-",
+                        )
+                        terminal_detail(
+                            "Aspek belum didukung",
+                            ", ".join(evidence_verification.get("unsupported_aspects") or []) or "-",
+                        )
+                        retrieval_result["evidence_verification"] = evidence_verification
+                        retrieval_result["answerability"] = evidence_decision
+                except Exception as exc:
+                    found = False
+                    status = "evidence_check_error"
+                    answer = SEARCH_ERROR_MESSAGE
+                    retrieval_result["found"] = False
+                    retrieval_result["status"] = "evidence_check_error"
+                    retrieval_result["evidence_verification"] = {
+                        "decision": "VERIFICATION_ERROR",
+                        "error": f"{type(exc).__name__}: {exc}",
+                    }
+                    terminal_note(
+                        "Pemeriksaan kecukupan bukti gagal. Sistem memilih tidak membuat jawaban agar tidak berisiko mengarang informasi.",
+                        level="error",
+                    )
+                else:
+                    if evidence_decision == "INSUFFICIENT":
                         found = False
-                        status = "llm_unavailable"
-                    t_llm = time.perf_counter() - t_mark
+                        status = "evidence_insufficient"
+                        answer = NOT_FOUND_MESSAGE
+                        retrieval_result["found"] = False
+                        retrieval_result["status"] = "evidence_insufficient"
+                        retrieval_result["answerability"] = "INSUFFICIENT"
+                        terminal_note(
+                            "Chunk ditemukan, tetapi isinya tidak mendukung jawaban yang diminta. Generasi LLM dilewati.",
+                            level="warning",
+                        )
+                        terminal_detail("Status pemanggilan LLM", "Dilewati - bukti tidak mencukupi")
+                    else:
+                        with terminal_stage(
+                            "Menyusun prompt dan aturan jawaban",
+                            "Menggabungkan pertanyaan pengguna, konteks percakapan untuk resolusi rujukan, context JSON, hasil pemeriksaan bukti, serta batasan agar Gemini hanya menjawab berdasarkan isi dokumen.",
+                            component="LLM.prompt_builder.build_prompt()",
+                        ):
+                            prompt = build_prompt(
+                                question=effective_question,
+                                context=context,
+                                previous_question=previous_question,
+                                previous_answer=previous_answer,
+                                evidence_verification=evidence_verification,
+                            )
+                            terminal_detail("Ukuran prompt akhir", f"{len(prompt):,} karakter")
+                            terminal_detail("Context yang disertakan", f"{len(context):,} karakter")
+                            terminal_detail("Pertanyaan disertakan", f"{len(effective_question):,} karakter")
+                            terminal_detail("Riwayat percakapan disertakan", "Ya" if previous_question or previous_answer else "Tidak")
+                            terminal_detail("Batas jawaban", evidence_decision)
+
+                        with terminal_stage(
+                            "Mengatur antrean dan batas permintaan API",
+                            "Memastikan permintaan tidak melampaui batas frekuensi pemanggilan layanan AI yang ditetapkan aplikasi.",
+                            component="RateLimiter.wait()",
+                        ):
+                            t_mark = time.perf_counter()
+                            self.rate_limiter.wait()
+                            t_rate_wait = time.perf_counter() - t_mark
+
+                        with terminal_stage(
+                            "Generasi jawaban oleh Gemini",
+                            "Prompt final hanya dikirim setelah bukti dinyatakan mencukupi atau cukup untuk jawaban parsial.",
+                            component="LLM.generator.generate_answer() -> Gemini API",
+                        ):
+                            t_mark = time.perf_counter()
+                            llm_generation_called = True
+                            try:
+                                answer = generate_answer(prompt)
+                                status = "found"
+                                terminal_detail("Status generasi", "Berhasil")
+                                terminal_detail("Panjang jawaban", f"{len(answer)} karakter")
+                            except LLMUnavailableError as exc:
+                                terminal_note(
+                                    f"Layanan AI tidak tersedia: {exc}",
+                                    level="error",
+                                )
+                                answer = SEARCH_ERROR_MESSAGE
+                                found = False
+                                status = "llm_unavailable"
+                            t_llm = time.perf_counter() - t_mark
 
         timings = dict(retrieval_result.get("timings") or {})
         timings.update(
             {
+                "evidence_verification": t_evidence,
                 "rate_limiter_wait": t_rate_wait,
                 "llm_generate": t_llm,
                 "format_context": t_format,
@@ -345,6 +415,8 @@ class ImmigrationChatbot:
             # Gunakan status aktual setelah formatter, bukan selalu status awal
             # dari retrieval. Ini mencegah found=False tetapi status='found'.
             "status": status,
+            "evidence_verification": evidence_verification,
+            "llm_generation_called": llm_generation_called,
         }
 
         if evaluation:
