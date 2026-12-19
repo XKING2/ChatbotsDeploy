@@ -38,6 +38,16 @@ class SQLiteCollectionsTests(unittest.TestCase):
         self._add_heading("H2", "Layanan B", "DH2", 2, "S2", "Persyaratan", "DS2", 2)
         self._add_chunk("C1", "DS1", "retrieval text biaya", [1.0, 0.0, 0.0], "hash-c1")
         self._add_chunk("C2", "DS2", "retrieval text syarat", [0.0, 1.0, 0.0], "hash-c2", input_hash="stale-c2")
+        # C2 has a valid legacy vector but its active-model vector has a stale hash.
+        # Because C1 has an active-model vector, the snapshot must not fall back to
+        # a legacy vector for C2: one collection snapshot must use one model only.
+        self.conn.execute(
+            """INSERT INTO chunk_embeddings (
+                chunk_id, embedding_model, task_type, vector,
+                vector_dimension, input_hash, created_at
+            ) VALUES ('C2', 'LEGACY_CHROMA_UNVERIFIED', '', ?, 3, 'hash-c2', ?)""",
+            (blob([0.0, 1.0, 0.0]), now),
+        )
         self.conn.commit()
 
     def tearDown(self):
@@ -139,8 +149,10 @@ class SQLiteCollectionsTests(unittest.TestCase):
         self.assertTrue(all(vector is not None for vector in data["embeddings"]))
 
     def test_chunk_query_ranks_by_cosine_and_respects_heading_filter(self):
-        collection = SQLiteChunkCollection(self.db_path, embedding_model=MODEL, include_legacy=False)
-        self.assertEqual(collection.count(), 1)  # C2 has a stale embedding hash.
+        collection = SQLiteChunkCollection(self.db_path, embedding_model=MODEL, include_legacy=True)
+        self.assertEqual(collection.count(), 1)  # C2 legacy vector is deliberately not mixed in.
+        self.assertEqual(collection.diagnostics()["embedding_models"], [MODEL])
+        self.assertEqual(collection.diagnostics()["selected_embedding_model"], MODEL)
         response = collection.query(
             query_embeddings=[[1.0, 0.0, 0.0]],
             n_results=10,
