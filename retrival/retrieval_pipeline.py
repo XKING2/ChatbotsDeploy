@@ -34,6 +34,7 @@ class RetrievalPipeline:
         intent_min_margin: float = 0.01,
         entity_min_similarity: float = 0.30,
         facet_min_similarity: float = 0.25,
+        domain_heading_margin: float | None = None,
         intent_cache_path=None,
         retriever_options=None,
         storage_backend: str = "sqlite",
@@ -82,6 +83,7 @@ class RetrievalPipeline:
             intent_min_margin=intent_min_margin,
             entity_min_similarity=entity_min_similarity,
             facet_min_similarity=facet_min_similarity,
+            domain_heading_margin=domain_heading_margin,
             intent_cache_path=intent_cache_path,
         )
         self.retriever = SemanticRetriever(chunk_collection, top_k=top_k, **(retriever_options or {}))
@@ -114,7 +116,8 @@ class RetrievalPipeline:
         }
 
     @staticmethod
-    def _empty(status, timings=None, errors=None, query_plan=None):
+    def _empty(status, timings=None, errors=None, query_plan=None,
+               candidate_diagnostics=None):
         return {
             "found": False, "status": status, "domain_relevant": False,
             "retrieval_found": False,
@@ -122,6 +125,7 @@ class RetrievalPipeline:
             "query_plan": query_plan, "scope_info": query_plan, "context": None,
             "relevant_chunks": [], "results": [], "top3": [], "best_candidate": None,
             "raw_results": [], "search_errors": errors or [], "timings": timings or {},
+            "candidate_diagnostics": candidate_diagnostics or {},
         }
 
     @staticmethod
@@ -311,6 +315,61 @@ class RetrievalPipeline:
                 [f"{type(exc).__name__}: {exc}"],
             )
         timings["query_understanding"] = clock() - mark
+
+        # 5b. Do not force an unrelated query into a service when intent and
+        # Heading evidence are both uncertain. A high chunk cosine score alone
+        # is not enough to establish immigration-domain relevance.
+        uncertain_non_global_intent = (
+            bool(plan.get("uncertain_intent"))
+            and plan.get("predicted_intent") != "global"
+        )
+        if uncertain_non_global_intent and not plan.get("domain_confident", False):
+            original_scope = plan.get("query_scope")
+            plan = dict(plan)
+            plan.update({
+                "query_scope": "out_of_domain",
+                "domain_status": "OUT_OF_DOMAIN",
+                "domain_rejection_reason": "uncertain_intent_without_dominant_heading",
+                "resolved_scope_before_domain_gate": original_scope,
+                "domain_score": best_probe_score,
+                "domain_threshold": threshold,
+            })
+            timings["retrieval_total"] = clock() - started
+            terminal_note(
+                "Intent belum meyakinkan dan tidak ada Heading yang dominan. "
+                "Sistem menghentikan retrieval agar chunk yang tidak terkait tidak dikirim ke LLM.",
+                level="warning",
+            )
+            terminal_detail("Status domain", "OUT_OF_DOMAIN - bukti Heading belum cukup kuat")
+            terminal_detail("Skor chunk global tertinggi", best_probe_score)
+            terminal_detail("Gap Heading teratas", plan.get("heading_similarity_margin"))
+            diagnostics = {
+                "query_scope": "out_of_domain",
+                "resolved_scope_before_domain_gate": original_scope,
+                "resolution_reason": plan.get("resolution_reason"),
+                "predicted_intent": plan.get("predicted_intent"),
+                "intent_similarity": plan.get("intent_similarity"),
+                "intent_margin": plan.get("intent_margin"),
+                "uncertain_intent": plan.get("uncertain_intent"),
+                "domain_confident": plan.get("domain_confident"),
+                "top_heading": plan.get("top_heading"),
+                "top_heading_similarity": plan.get("top_heading_similarity"),
+                "second_heading_similarity": plan.get("second_heading_similarity"),
+                "heading_similarity_margin": plan.get("heading_similarity_margin"),
+                "domain_heading_margin": plan.get("domain_heading_margin"),
+                "min_score_threshold": threshold,
+                "best_probe_score": best_probe_score,
+                "probe_count": len(probe),
+                "candidate_count": 0,
+                "final_chunk_count": 0,
+                "domain_rejection_reason": plan.get("domain_rejection_reason"),
+            }
+            return self._empty(
+                "out_of_domain",
+                timings,
+                query_plan=plan,
+                candidate_diagnostics=diagnostics,
+            )
 
         # 6. Ambil kandidat sesuai cakupan yang telah dipilih.
         mark = clock()
