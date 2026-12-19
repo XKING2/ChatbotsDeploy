@@ -1,6 +1,8 @@
 
 from __future__ import annotations
 
+import math
+import os
 from collections import defaultdict
 
 
@@ -18,6 +20,7 @@ class SemanticRetriever:
         global_max_per_heading: int = 1,
         broad_max_per_heading: int = 2,
         per_entity_k: int = 4,
+        min_score_threshold: float | None = None,
     ):
         if not isinstance(top_k, int) or top_k < 1:
             raise ValueError("top_k harus minimal 1.")
@@ -28,10 +31,24 @@ class SemanticRetriever:
         self.rescue_rank = max(0, int(rescue_rank))  # chunk global peringkat <= ini ikut
         self.rescue_margin = float(rescue_margin)    # ...atau skornya dekat chunk terbaik
         self.rescue_max = max(0, int(rescue_max))
-        self.pool_cap = max(1, int(pool_cap))        # batas kandidat yang dikirim ke reranker
+        self.pool_cap = max(1, int(pool_cap))        # batas kandidat semantic setelah score filtering
         self.global_max_per_heading = max(1, int(global_max_per_heading))
         self.broad_max_per_heading = max(1, int(broad_max_per_heading))
         self.per_entity_k = max(1, int(per_entity_k))
+        if min_score_threshold is None:
+            raw_threshold = os.getenv("RETRIEVAL_MIN_CHUNK_SCORE", "0.30").strip()
+            try:
+                min_score_threshold = float(raw_threshold)
+            except ValueError as exc:
+                raise ValueError(
+                    "RETRIEVAL_MIN_CHUNK_SCORE harus berupa angka antara -1 dan 1."
+                ) from exc
+        threshold = float(min_score_threshold)
+        if not math.isfinite(threshold) or not -1.0 <= threshold <= 1.0:
+            raise ValueError(
+                "min_score_threshold harus berupa angka finite antara -1 dan 1."
+            )
+        self.min_score_threshold = threshold
 
     # ---------------------------------------------------------- dasar
     @staticmethod
@@ -102,6 +119,25 @@ class SemanticRetriever:
             counts[key] += 1
             out.append(item)
         return out
+
+    def _apply_score_threshold(self, rows):
+        """Keep only chunks whose cosine score meets the configured minimum.
+
+        Synthetic non-chunk records (for example the global heading catalog)
+        are preserved; they are not evidence chunks and are handled separately.
+        """
+        eligible = []
+        for item in rows or []:
+            if item.get("type") != "chunk":
+                eligible.append(item)
+                continue
+            try:
+                score = float(item.get("score"))
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(score) and score >= self.min_score_threshold:
+                eligible.append(item)
+        return eligible
 
     # ---------------------------------------------------------- probe
     def probe(self, query_embedding):
@@ -185,11 +221,15 @@ class SemanticRetriever:
         entity_ids = list(dict.fromkeys(query_plan.get("entity_ids") or []))
 
         if scope == "specific" and entity_ids:
-            return self._specific(query_embedding, entity_ids[0], probe)[: self.pool_cap]
+            rows = self._specific(query_embedding, entity_ids[0], probe)
+            return self._apply_score_threshold(rows)[: self.pool_cap]
         if scope == "multi_entity" and entity_ids:
-            return self._multi_entity(query_embedding, entity_ids, probe)[: self.pool_cap]
+            rows = self._multi_entity(query_embedding, entity_ids, probe)
+            return self._apply_score_threshold(rows)[: self.pool_cap]
 
-        ordered = self._by_score(probe)
+        # Filter before diversification and top-k selection so low-score chunks
+        # cannot occupy slots that would otherwise be sent downstream.
+        ordered = self._apply_score_threshold(self._by_score(probe))
         if scope == "global":
             chunks = self._diversify(ordered, self.global_max_per_heading)
             catalog = self._catalog_context(query_plan.get("heading_catalog"))

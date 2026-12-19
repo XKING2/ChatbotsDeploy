@@ -58,8 +58,8 @@ EMPTY_QUESTION_MESSAGE = (
 SHOW_SEMANTIC_SCORE_IN_ANSWER = False
 
 # Batas chunk yang DIKIRIM ke LLM (prompt lebih pendek = jawaban lebih cepat, 504 lebih jarang).
-# Retrieval/evaluasi tetap memakai semua chunk; hanya prompt yang dipangkas dari urutan paling atas
-# (urutan reranker), sehingga chunk terbaik selalu ikut. 0 = tanpa batas.
+# Retrieval sudah memfilter dan mengurutkan chunk berdasarkan cosine score.
+# Prompt hanya memakai sejumlah chunk teratas. 0 = tanpa batas.
 try:
     LLM_MAX_CONTEXT_CHUNKS = int(os.getenv("LLM_MAX_CONTEXT_CHUNKS", "8"))
 except ValueError:
@@ -348,8 +348,7 @@ class ImmigrationChatbot:
         }
 
         if evaluation:
-            # Urutan konteks = urutan hasil reranker (relevant_chunks). JANGAN diurutkan ulang
-            # menurut cosine: itu membatalkan reranking dan menurunkan Context Precision.
+            # Urutan konteks mengikuti semantic cosine ranking dari retrieval.
             # Katalog heading (global) bukan teks KB, jadi hanya chunk asli yang diambil.
             response["evaluation_contexts"] = [
                 item.get("content") or item.get("document") or ""
