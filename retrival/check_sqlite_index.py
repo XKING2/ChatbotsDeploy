@@ -40,8 +40,15 @@ def main() -> int:
     chunks = SQLiteChunkCollection()
     heading_diagnostics = headings.diagnostics()
     chunk_diagnostics = chunks.diagnostics()
+    heading_models = set(heading_diagnostics.get("embedding_models") or [])
+    chunk_models = set(chunk_diagnostics.get("embedding_models") or [])
+    model_consistent = bool(heading_models and chunk_models and heading_models == chunk_models)
+    legacy_unverified = "LEGACY_CHROMA_UNVERIFIED" in (heading_models | chunk_models)
+
     report = {
         "database": str(KNOWLEDGE_DB_PATH),
+        "embedding_model_consistent": model_consistent,
+        "legacy_embedding_unverified": legacy_unverified,
         "active_documents": active_documents,
         "active_document_count": len(active_documents),
         "table_counts": table_counts,
@@ -61,8 +68,15 @@ def main() -> int:
         and heading_diagnostics["metadata_with_valid_embeddings"] > 0
         and heading_diagnostics["metadata_missing_or_stale_embeddings"] == 0
         and chunk_diagnostics["vector_dimensions"]
+        and model_consistent
     )
-    print("\nSQLITE RETRIEVAL INDEX:", "PASS" if ok else "CHECK REQUIRED")
+    print("\nEMBEDDING MODEL CONSISTENCY:", "PASS" if model_consistent else "CHECK REQUIRED")
+    if legacy_unverified:
+        print(
+            "PERHATIAN: Legacy vector masih digunakan. Identitas model sumber belum dapat diverifikasi; "
+            "kalibrasi threshold akademik sebaiknya menunggu seluruh vector dibuat ulang atau diverifikasi."
+        )
+    print("SQLITE RETRIEVAL INDEX:", "PASS" if ok else "CHECK REQUIRED")
     if chunk_diagnostics["missing_or_stale_embeddings"]:
         print(
             "PERHATIAN:", chunk_diagnostics["missing_or_stale_embeddings"],
