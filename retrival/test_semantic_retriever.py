@@ -73,6 +73,65 @@ class SemanticRetrieverScoreThresholdTests(unittest.TestCase):
             ["C1", "C3"],
         )
 
+    def test_default_chunk_threshold_is_conservative_and_global_rescue_is_disabled(self):
+        retriever = SemanticRetriever(None)
+        self.assertAlmostEqual(retriever.min_score_threshold, 0.55)
+        self.assertFalse(retriever.enable_global_rescue)
+
+    def test_global_rescue_requires_both_probe_rank_and_score_margin(self):
+        class ScopedCollection:
+            def count(self):
+                return 3
+
+            def query(self, *, query_embeddings, n_results, where=None, include=None, **kwargs):
+                if where and where.get("heading_id") == "H1":
+                    rows = [
+                        ("C1", 0.80, "H1", "Selected service"),
+                    ]
+                else:
+                    rows = [
+                        ("C1", 0.80, "H1", "Selected service"),
+                        ("C2", 0.78, "H2", "Close global result"),
+                        ("C3", 0.70, "H3", "High rank but distant"),
+                    ]
+                rows = rows[:n_results]
+                return {
+                    "ids": [[row[0] for row in rows]],
+                    "documents": [[row[3] for row in rows]],
+                    "metadatas": [[{
+                        "heading_id": row[2],
+                        "heading": row[2],
+                        "subheading_id": "S-" + row[2],
+                        "subheading": "Test",
+                    } for row in rows]],
+                    "distances": [[1.0 - row[1] for row in rows]],
+                }
+
+        probe = [
+            chunk("C1", 0.80, "H1", 1),
+            chunk("C2", 0.78, "H2", 2),
+            chunk("C3", 0.70, "H3", 3),
+        ]
+        retriever = SemanticRetriever(
+            ScopedCollection(),
+            min_score_threshold=0.55,
+            enable_global_rescue=True,
+            rescue_rank=6,
+            rescue_margin=0.05,
+            rescue_max=4,
+        )
+        results = retriever.search(
+            [1.0, 0.0],
+            {"query_scope": "specific", "entity_ids": ["H1"]},
+            probe=probe,
+        )
+        ids = [item["id"] for item in results]
+        self.assertIn("C1", ids)
+        self.assertIn("C2", ids)
+        self.assertNotIn("C3", ids)
+        rescued = [item for item in results if item.get("selection_role") == "global_rescue"]
+        self.assertEqual([item["id"] for item in rescued], ["C2"])
+
     def test_score_threshold_must_be_finite_and_in_cosine_range(self):
         for value in (-1.01, 1.01, float("inf"), float("nan")):
             with self.subTest(value=value):
