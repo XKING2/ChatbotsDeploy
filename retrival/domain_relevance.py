@@ -87,10 +87,51 @@ DOMAIN_REFERENCES = {
             "Technology support unrelated to immigration, computer programming, software "
             "development, consumer electronics, networking and hardware maintenance."
         ),
+        "ja_computer_hardware": (
+            "コンピューターやノートパソコンの修理、マザーボードの故障、メモリやプロセッサー、"
+            "電子部品の診断、パソコンのハードウェアに関する技術サポート。"
+        ),
+        "zh_computer_hardware": (
+            "电脑和笔记本维修、主板故障、内存、处理器、电子元件诊断以及计算机硬件技术支持。"
+        ),
+        "ru_computer_hardware": (
+            "Ремонт компьютеров и ноутбуков, неисправности материнской платы, диагностика памяти, "
+            "процессора и электронных компонентов."
+        ),
+        "ja_software_network": (
+            "アプリケーション開発、プログラミング、ソフトウェアの不具合、オペレーティングシステム、"
+            "コンピューターネットワークやサーバーの設定。"
+        ),
+        "zh_software_network": (
+            "应用程序开发、编程、软件故障、操作系统安装、计算机网络配置、服务器和数据库调试。"
+        ),
+        "ru_software_network": (
+            "Разработка приложений, программирование, устранение ошибок программного обеспечения, "
+            "установка операционных систем, настройка компьютерных сетей и серверов."
+        ),
+        "ja_medical": (
+            "病気、症状、健康状態、医学的診断、薬、医師による治療、患者のケアや病院での診療。"
+        ),
+        "zh_medical": (
+            "疾病、症状、健康状况、医学诊断、药物、医生治疗、患者护理和医院医疗服务。"
+        ),
+        "ru_medical": (
+            "Заболевания, симптомы, состояние здоровья, медицинская диагностика, лекарства, "
+            "лечение у врача и уход за пациентами."
+        ),
+        "ja_automotive": (
+            "自動車やオートバイの修理、エンジン、ブレーキ、トランスミッション、バッテリー、整備工場。"
+        ),
+        "zh_automotive": (
+            "汽车和摩托车维修、发动机、刹车、变速箱、电池以及车辆保养服务。"
+        ),
+        "ru_automotive": (
+            "Ремонт автомобилей и мотоциклов, двигателей, тормозов, трансмиссий, аккумуляторов и обслуживание в мастерской."
+        ),
     },
 }
 
-_CACHE_FORMAT_VERSION = 1
+_CACHE_FORMAT_VERSION = 2
 _PROCESS_CACHE: dict[str, dict[str, list[float]]] = {}
 _PROCESS_CACHE_LOCK = threading.RLock()
 
@@ -112,6 +153,7 @@ def _embedding_signature(embedding_fn) -> str:
         import config
         parts.extend([
             str(getattr(config, "EMBEDDING_MODEL_1", "")),
+            str(getattr(config, "EMBEDDING_MODEL_2", "")),
             str(getattr(config, "RETRIEVAL_EMBEDDING_MODEL", "")),
             str(getattr(config, "RETRIEVAL_EMBEDDING_TASK_TYPE", "")),
         ])

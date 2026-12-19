@@ -214,16 +214,16 @@ class RetrievalPipeline:
             self.understanding.refresh_records()
             terminal_note("Perubahan struktur Knowledge Base dimuat ulang dari SQLite.")
 
-        # 2. Ubah pertanyaan menjadi vektor agar dapat dibandingkan dengan isi Knowledge Base.
+        # 2. Buat query embedding dari teks yang telah dinormalisasi.
         mark = clock()
         try:
             with terminal_stage(
                 "Generate query embedding",
-                "Mengubah pertanyaan yang sudah dinormalisasi menjadi vektor angka agar maknanya dapat dibandingkan dengan vektor pada Knowledge Base.",
+                "Mengubah pertanyaan yang sudah dinormalisasi menjadi vektor makna untuk dibandingkan dengan referensi domain dan indeks Knowledge Base.",
                 component="RetrievalPipeline.retrieve() -> embedding_fn",
                 group=True,
             ):
-                query_embedding = self.embedding_fn(question)
+                query_embedding = self.embedding_fn(normalized_question)
                 if query_embedding is None:
                     terminal_note("Embedding tidak berhasil dibuat.", level="warning")
         except Exception as exc:
@@ -240,15 +240,157 @@ class RetrievalPipeline:
 
         terminal_section(
             "Retrieval & Semantic Understanding",
-            "Kelompok ini memeriksa skor domain, memahami intent secara semantic, menentukan Heading/Subheading, mengambil chunk, lalu menyaring dan mengurutkan kandidat berdasarkan cosine similarity.",
+            "Domain Gate dijalankan sebelum pencarian Chunk. Pertanyaan yang jelas berada di luar domain dihentikan; pertanyaan yang belum pasti harus memperoleh bukti domain tambahan sebelum konteks boleh dikirim ke LLM.",
         )
 
-        # 3. Probe global: pencarian awal tanpa membatasi heading.
+        # 3. Domain Gate harus memeriksa pertanyaan saat ini sebelum retrieval.
+        # Riwayat percakapan tidak boleh mengubah pertanyaan OOD menjadi IN_DOMAIN.
+        mark = clock()
+        try:
+            with terminal_stage(
+                "Semantic domain relevance gate",
+                "Membandingkan query saat ini dengan referensi semantic keimigrasian dan non-keimigrasian sebelum membaca kandidat Chunk.",
+                component="SemanticDomainGate.classify()",
+            ):
+                domain_result = self.domain_gate.classify(query_embedding)
+                terminal_detail("Domain status query saat ini", domain_result.get("status"))
+                terminal_detail("Immigration prototype score", domain_result.get("domain_score"))
+                terminal_detail("Non-immigration prototype score", domain_result.get("out_domain_score"))
+                terminal_detail("Domain margin", domain_result.get("domain_margin"))
+                terminal_detail("Best immigration reference", domain_result.get("matched_domain_reference"))
+                terminal_detail("Best non-immigration reference", domain_result.get("matched_out_domain_reference"))
+        except Exception as exc:
+            # Kegagalan classifier tidak pernah dianggap sebagai bukti IN_DOMAIN.
+            domain_result = {
+                "status": "UNCERTAIN",
+                "error": f"{type(exc).__name__}: {exc}",
+                "source": "domain_gate_error",
+            }
+            terminal_note(
+                "Domain pertanyaan belum dapat dipastikan. Sistem tidak akan menganggapnya otomatis sebagai pertanyaan keimigrasian.",
+                level="warning",
+            )
+
+        raw_domain_result = dict(domain_result or {})
+        raw_domain_status = str(raw_domain_result.get("status") or "UNCERTAIN").upper()
+        contextualized_followup = False
+        contextualized_question = normalized_question
+
+        # 3a. Resolusi pertanyaan lanjutan hanya untuk query yang belum pasti.
+        # Query OOD yang eksplisit selalu ditolak di bawah, walaupun ada Heading
+        # dari percakapan sebelumnya. Jawaban sebelumnya tidak dipakai sebagai bukti.
+        previous_heading_text = str(previous_heading or "").strip()
+        if not previous_heading_text and previous_heading_id:
+            for record in self.understanding._records.get("entity", []):
+                if (
+                    str(record.get("heading_id") or "") == str(previous_heading_id)
+                    and record.get("record_type") == "heading"
+                ):
+                    previous_heading_text = str(record.get("name") or "").strip()
+                    break
+
+        if (
+            raw_domain_status == "UNCERTAIN"
+            and previous_heading_text
+            and (previous_question or previous_heading_id)
+        ):
+            contextualized_question = (
+                f"Topik layanan keimigrasian: {previous_heading_text}. "
+                f"Pertanyaan sebelumnya: {str(previous_question or previous_heading_text).strip()}. "
+                f"Pertanyaan lanjutan saat ini: {normalized_question}"
+            )
+            followup_mark = clock()
+            try:
+                with terminal_stage(
+                    "Resolusi semantic pertanyaan lanjutan",
+                    "Pertanyaan yang belum jelas secara mandiri diperkaya dengan Heading dan pertanyaan pengguna sebelumnya. Query yang eksplisit OOD tidak pernah melewati pemeriksaan awal.",
+                    component="RetrievalPipeline.retrieve() -> contextual follow-up embedding",
+                ):
+                    followup_embedding = self.embedding_fn(contextualized_question)
+                    if followup_embedding is not None:
+                        followup_domain = self.domain_gate.classify(followup_embedding)
+                        terminal_detail("Domain status setelah resolusi", followup_domain.get("status"))
+                        if str(followup_domain.get("status") or "").upper() == "IN_DOMAIN":
+                            query_embedding = followup_embedding
+                            domain_result = dict(followup_domain)
+                            domain_result["source"] = "contextual_follow_up"
+                            domain_result["raw_query_domain_status"] = raw_domain_status
+                            contextualized_followup = True
+                            terminal_note("Rujukan pertanyaan lanjutan berhasil dikaitkan dengan Heading sebelumnya.")
+                        else:
+                            # Konteks lama tidak boleh menjadi suara positif otomatis.
+                            domain_result["contextual_followup_status"] = followup_domain.get("status")
+                    else:
+                        domain_result["contextual_followup_error"] = "embedding_failed"
+            except Exception as exc:
+                domain_result["contextual_followup_error"] = f"{type(exc).__name__}: {exc}"
+                terminal_note(
+                    "Resolusi konteks lanjutan gagal; sistem akan tetap memakai status domain awal yang konservatif.",
+                    level="warning",
+                )
+            timings["followup_resolution"] = clock() - followup_mark
+
+        timings["domain_detection"] = clock() - mark
+
+        # 3b. OUT_OF_DOMAIN berhenti di sini: tidak ada probe, Heading search,
+        # Chunk search, ataupun konteks yang dapat diteruskan ke LLM.
+        domain_status = str(domain_result.get("status") or "UNCERTAIN").upper()
+        if domain_status == "OUT_OF_DOMAIN":
+            ood_plan = {
+                "query_scope": "out_of_domain",
+                "entities": [],
+                "entity_ids": [],
+                "facets": [],
+                "facet_names": [],
+                "heading_ranking": [],
+                "heading_catalog": [],
+                "domain_status": "OUT_OF_DOMAIN",
+                "domain_status_source": domain_result.get("source", "semantic_domain_prototypes"),
+                "domain_rejection_reason": "semantic_domain_prototypes_reject_query",
+                "domain_relevance": domain_result,
+                "raw_query_domain_status": raw_domain_status,
+                "contextualized_followup": contextualized_followup,
+            }
+            timings["domain_validation"] = timings.get("domain_detection", 0.0)
+            timings["probe"] = 0.0
+            timings["semantic_retrieval"] = 0.0
+            timings["retrieval_total"] = clock() - started
+            diagnostics = {
+                "query_scope": "out_of_domain",
+                "domain_relevance": domain_result,
+                "raw_query_domain_status": raw_domain_status,
+                "domain_rejection_reason": ood_plan["domain_rejection_reason"],
+                "probe_executed": False,
+                "probe_count": 0,
+                "semantic_search_executed": False,
+                "semantic_search_scope": None,
+                "semantic_search_candidate_count": 0,
+                "candidate_count": 0,
+                "final_chunk_count": 0,
+                "rejected_candidate_count": 0,
+                "heading_ranking_skipped": True,
+                "heading_validation": "NOT_RUN_OUT_OF_DOMAIN",
+            }
+            rejected = self._empty(
+                "out_of_domain",
+                timings,
+                query_plan=ood_plan,
+                candidate_diagnostics=diagnostics,
+            )
+            rejected["domain_relevant"] = False
+            rejected["retrieval_found"] = False
+            rejected["raw_results"] = []
+            rejected["audit_candidates"] = []
+            return rejected
+
+        # 4. Hanya pertanyaan IN_DOMAIN atau UNCERTAIN yang boleh menjalankan
+        # probe. Untuk UNCERTAIN, hasilnya tetap ditahan sampai bukti domain dan
+        # bukti jawaban selesai divalidasi.
         mark = clock()
         try:
             with terminal_stage(
                 "Probe awal ke seluruh chunk",
-                f"Mencari hingga {getattr(self.retriever, 'probe_k', 'beberapa')} chunk tanpa filter Heading. Kandidat awal juga menjadi salah satu bukti untuk menentukan layanan yang paling sesuai.",
+                f"Mencari hingga {getattr(self.retriever, 'probe_k', 'beberapa')} Chunk setelah Domain Gate mengizinkan pemeriksaan lanjutan. Probe menjadi salah satu kanal bukti Heading.",
                 component="SemanticRetriever.probe() -> SemanticRetriever._query() -> SQLiteChunkCollection.query()",
             ):
                 probe = self.retriever.probe(query_embedding)
@@ -271,131 +413,11 @@ class RetrievalPipeline:
             )
         timings["probe"] = clock() - mark
 
-        # Only a previously selected immigration Heading is a trusted
-        # domain-continuation signal. A previous question/answer alone is NOT:
-        # an OOD refusal or unrelated previous chat must not bypass this gate.
-        # ImmigrationChatbot receives previous_heading from the last successful
-        # retrieval (conversation.last_entity), so this remains compatible with
-        # normal in-domain follow-ups.
-        has_previous_immigration_context = any(
-            value is not None and str(value).strip()
-            for value in (previous_heading, previous_heading_id)
-        )
-
-        # 4. Domain relevance is decided independently of Heading ranking.
-        # The global chunk probe still runs first; this gate prevents a nearest
-        # immigration Heading from turning an unrelated question into a service.
-        mark = clock()
-        if has_previous_immigration_context:
-            domain_result = {
-                "status": "IN_DOMAIN",
-                "source": "conversation_context",
-                "domain_score": None,
-                "out_domain_score": None,
-                "domain_margin": None,
-                "cache": {"status": "skipped_for_follow_up"},
-            }
-        else:
-            try:
-                with terminal_stage(
-                    "Semantic domain relevance gate",
-                    "Membandingkan pertanyaan dengan beberapa referensi semantic keimigrasian dan domain non-keimigrasian. Kandidat Heading belum boleh menentukan status domain.",
-                    component="SemanticDomainGate.classify()",
-                ):
-                    domain_result = self.domain_gate.classify(query_embedding)
-                    terminal_detail("Domain status", domain_result.get("status"))
-                    terminal_detail("Immigration prototype score", domain_result.get("domain_score"))
-                    terminal_detail("Non-immigration prototype score", domain_result.get("out_domain_score"))
-                    terminal_detail("Domain margin", domain_result.get("domain_margin"))
-                    terminal_detail("Best immigration reference", domain_result.get("matched_domain_reference"))
-                    terminal_detail("Best non-immigration reference", domain_result.get("matched_out_domain_reference"))
-            except Exception as exc:
-                # A classifier/cache/API failure is UNCERTAIN, never a positive domain vote.
-                domain_result = {
-                    "status": "UNCERTAIN",
-                    "error": f"{type(exc).__name__}: {exc}",
-                    "source": "domain_gate_error",
-                }
-                terminal_note(
-                    "Domain relevance belum dapat dipastikan; sistem akan memakai validasi Heading dan threshold yang lebih ketat.",
-                    level="warning",
-                )
-        timings["domain_detection"] = clock() - mark
-
         valid_probe_scores = [
             float(item["score"]) for item in probe if item.get("score") is not None
         ]
         best_probe_score = max(valid_probe_scores) if valid_probe_scores else None
         chunk_threshold = self.retriever.min_score_threshold
-
-        # A clear OOD query still runs the main chunk semantic search in broad
-        # mode for diagnostics. Its candidates are retained for audit only and
-        # never become Heading evidence or LLM context.
-        if domain_result.get("status") == "OUT_OF_DOMAIN" and not has_previous_immigration_context:
-            ood_plan = {
-                "query_scope": "out_of_domain",
-                "entities": [],
-                "entity_ids": [],
-                "facets": [],
-                "facet_names": [],
-                "heading_ranking": [],
-                "heading_catalog": [],
-                "domain_status": "OUT_OF_DOMAIN",
-                "domain_rejection_reason": "semantic_domain_prototypes_reject_query",
-                "domain_relevance": domain_result,
-            }
-            # Retrieval itself runs broad for audit, while the public result
-            # keeps the terminal classification as OUT_OF_DOMAIN.
-            ood_search_plan = dict(ood_plan)
-            ood_search_plan["query_scope"] = "broad"
-            search_mark = clock()
-            try:
-                with terminal_stage(
-                    "Semantic chunk search untuk audit OOD",
-                    "SemanticRetriever.search() tetap dijalankan tanpa Heading spesifik. Kandidat hanya digunakan untuk audit dan tidak diteruskan ke LLM.",
-                    component="SemanticRetriever.search(query_scope='broad')",
-                ):
-                    audit_candidates = self.retriever.search(
-                        query_embedding, ood_search_plan, probe=probe
-                    )
-            except Exception as exc:
-                timings["semantic_retrieval"] = clock() - search_mark
-                timings["retrieval_total"] = clock() - started
-                return self._empty(
-                    "search_error", timings,
-                    [f"ood_audit_search: {type(exc).__name__}: {exc}"],
-                    query_plan=ood_plan,
-                )
-            timings["semantic_retrieval"] = clock() - search_mark
-            timings["domain_validation"] = timings.get("domain_detection", 0.0)
-            timings["retrieval_total"] = clock() - started
-            diagnostics = {
-                "query_scope": "out_of_domain",
-                "domain_relevance": domain_result,
-                "domain_rejection_reason": ood_plan["domain_rejection_reason"],
-                "best_probe_score": best_probe_score,
-                "min_domain_score": domain_result.get("min_domain_similarity"),
-                "min_chunk_score": chunk_threshold,
-                "probe_count": len(probe),
-                "semantic_search_executed": True,
-                "semantic_search_scope": "broad_audit_only",
-                "semantic_search_candidate_count": len(audit_candidates),
-                "candidate_count": len(audit_candidates),
-                "final_chunk_count": 0,
-                "rejected_candidate_count": len(audit_candidates),
-                "heading_ranking_skipped": True,
-                "heading_validation": "NOT_RUN_OUT_OF_DOMAIN",
-            }
-            rejected = self._empty(
-                "out_of_domain",
-                timings,
-                query_plan=ood_plan,
-                candidate_diagnostics=diagnostics,
-            )
-            rejected["raw_results"] = probe
-            rejected["audit_candidates"] = audit_candidates
-            rejected["retrieval_found"] = bool(audit_candidates or probe)
-            return rejected
 
         # 5. Pahami maksud pertanyaan dan tentukan cakupan pencarian.
         mark = clock()
@@ -425,15 +447,14 @@ class RetrievalPipeline:
 
         plan = dict(plan)
         plan["domain_relevance"] = domain_result
-        if has_previous_immigration_context:
+        plan["raw_query_domain_status"] = raw_domain_status
+        plan["contextualized_followup"] = contextualized_followup
+        if str(domain_result.get("status") or "").upper() == "IN_DOMAIN":
             plan["domain_status"] = "IN_DOMAIN"
-            plan["domain_status_source"] = "conversation_context"
-        elif domain_result.get("status") == "IN_DOMAIN":
-            plan["domain_status"] = "IN_DOMAIN"
-            plan["domain_status_source"] = "semantic_domain_prototypes"
+            plan["domain_status_source"] = domain_result.get("source", "semantic_domain_prototypes")
         elif plan.get("domain_confident"):
-            # Strong Heading + Subheading/Chunk evidence can resolve a borderline
-            # prototype result, but only after all absolute score thresholds pass.
+            # Prototype yang borderline boleh dikonfirmasi oleh Heading dan kanal
+            # detail hanya jika semua threshold absolut serta margin terpenuhi.
             plan["domain_status"] = "IN_DOMAIN"
             plan["domain_status_source"] = "threshold_confirmed_heading"
         else:
@@ -599,7 +620,10 @@ class RetrievalPipeline:
             ],
             "entity_count": len(plan.get("entities") or []),
             "required_facets": plan.get("facet_names") or [],
+            "probe_executed": True,
             "probe_count": len(probe),
+            "raw_query_domain_status": raw_domain_status,
+            "contextualized_followup": contextualized_followup,
             "semantic_search_executed": True,
             "semantic_search_scope": plan.get("query_scope"),
             "semantic_search_candidate_count": len(chunks),
