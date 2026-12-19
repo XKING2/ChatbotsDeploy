@@ -475,6 +475,7 @@ def main() -> int:
 
     pipeline.retriever.probe = traced_probe
 
+    started = time.perf_counter()
     try:
         result = pipeline.retrieve(question, top_k=args.top_k)
     except Exception as exc:
@@ -482,17 +483,7 @@ def main() -> int:
         if args.traceback:
             traceback.print_exc()
         return 5
-    wall_time = time.perf_counter() - (
-        # RetrievalPipeline already includes its internal timings; this wall timer
-        # is kept separately for the end-to-end diagnostic runner.
-        getattr(pipeline, "_diagnostic_started_at", time.perf_counter())
-    ) if hasattr(pipeline, "_diagnostic_started_at") else float(
-        (result.get("timings") or {}).get("retrieval_total") or 0.0
-    )
-
-    # Use the recorded retrieval duration when no external timer is exposed.
-    if wall_time <= 0:
-        wall_time = float((result.get("timings") or {}).get("retrieval_total") or 0.0)
+    wall_time = time.perf_counter() - started
 
     query_embedding = captured_query_embedding["value"]
     print_retrieval_summary(question, result, wall_time)
