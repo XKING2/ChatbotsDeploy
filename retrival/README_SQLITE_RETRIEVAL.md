@@ -13,9 +13,11 @@ Algoritma retrieval dari GitHub tetap digunakan:
 - RRF untuk pemilihan Heading;
 - scope `specific`, `multi_entity`, `global`, dan `broad`;
 - global rescue, diversifikasi, dan pool cap;
-- local cross-encoder reranker `BAAI/bge-reranker-v2-m3`.
+- cosine similarity ranking pada kandidat Chunk;
+- minimum cosine score threshold yang dapat diatur melalui `RETRIEVAL_MIN_CHUNK_SCORE`;
+- domain gate awal berbasis skor global terbaik, yang mengembalikan `out_of_domain` jika skor berada di bawah threshold.
 
-Yang diganti adalah adapter koleksi Chroma ke adapter SQLite. `LLM/chatbot.py`, format konteks, prompt, dan generator tidak perlu diubah.
+Local cross-encoder reranker tidak lagi digunakan dalam jalur retrieval. Kandidat yang lolos threshold tetap terurut berdasarkan cosine similarity.
 
 ## File paket
 
@@ -71,17 +73,21 @@ Task type kosong (`""`) mempertahankan format vector yang dipakai migrasi dan in
 
 ```powershell
 python -m py_compile retrival\sqlite_collections.py retrival\apply_sqlite_backend.py retrival\retrieval_pipeline.py retrival\semantic_query_understanding.py retrival\semantic_retriever.py userquery\query_embedding.py database\embedding.py
-python -m unittest retrival.test_apply_sqlite_backend retrival.test_sqlite_collections -v
+python -m unittest retrival.test_apply_sqlite_backend retrival.test_sqlite_collections retrival.test_semantic_retriever -v
 python -m retrival.check_sqlite_index
 ```
 
-Lalu uji satu pertanyaan tanpa cross-encoder dahulu untuk memisahkan masalah semantic retrieval dari masalah loading reranker:
+Jalankan diagnostic retrieval. Tidak ada opsi reranker karena cross-encoder lokal sudah dilepas dari jalur retrieval:
 
 ```powershell
-python -m retrival.test_retrieval_v2 "berapa biaya perpanjangan Visa on Arrival?" --no-rerank
+python -m retrival.test_retrieval_v2 "berapa biaya perpanjangan Visa on Arrival?"
 ```
 
-Jika hasil retrieval sudah benar, uji ulang tanpa `--no-rerank` untuk memeriksa cross-encoder lokal.
+Threshold awal bersifat konfigurabel dan harus dikalibrasi kembali menggunakan dataset pengujian K1/K2/K3. Contoh konfigurasi awal:
+
+```env
+RETRIEVAL_MIN_CHUNK_SCORE=0.30
+```
 
 ## Catatan perilaku penting
 
@@ -92,3 +98,5 @@ Jika hasil retrieval sudah benar, uji ulang tanpa `--no-rerank` untuk memeriksa 
 - `check_sqlite_index` bersifat read-only terhadap konten Knowledge Base. Script ini tidak membuat atau mengubah database Knowledge Base.
 - Adapter tidak membuat database alternatif dan tidak menulis ke `knowledge_base.sqlite3`.
 - Chroma masih dapat dipakai secara eksplisit untuk diagnosis dengan `RetrievalPipeline(storage_backend="chroma")`, tetapi default aplikasi berubah ke SQLite.
+- Skor di bawah `RETRIEVAL_MIN_CHUNK_SCORE` dikeluarkan langsung oleh `SemanticRetriever.search()`. Jika skor global terbaik berada di bawah threshold, pipeline mengembalikan `out_of_domain`; chatbot memakai respons fallback dan melewati LLM.
+- Threshold skor adalah heuristik kemiripan, bukan bukti kecukupan jawaban. Pertanyaan near-OOD yang mirip SOP masih dapat lolos threshold dan tetap harus dinilai berdasarkan dukungan konteks.
