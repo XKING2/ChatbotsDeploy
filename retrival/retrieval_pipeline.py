@@ -271,23 +271,22 @@ class RetrievalPipeline:
             )
         timings["probe"] = clock() - mark
 
-        # A short follow-up may have weak standalone similarity. Preserve the
-        # conversation context rather than classifying it as out-of-domain.
-        has_previous_conversation_context = any(
+        # Only a previously selected immigration Heading is a trusted
+        # domain-continuation signal. A previous question/answer alone is NOT:
+        # an OOD refusal or unrelated previous chat must not bypass this gate.
+        # ImmigrationChatbot receives previous_heading from the last successful
+        # retrieval (conversation.last_entity), so this remains compatible with
+        # normal in-domain follow-ups.
+        has_previous_immigration_context = any(
             value is not None and str(value).strip()
-            for value in (
-                previous_heading,
-                previous_heading_id,
-                previous_question,
-                previous_context,
-            )
+            for value in (previous_heading, previous_heading_id)
         )
 
         # 4. Domain relevance is decided independently of Heading ranking.
         # The global chunk probe still runs first; this gate prevents a nearest
         # immigration Heading from turning an unrelated question into a service.
         mark = clock()
-        if has_previous_conversation_context:
+        if has_previous_immigration_context:
             domain_result = {
                 "status": "IN_DOMAIN",
                 "source": "conversation_context",
@@ -332,7 +331,7 @@ class RetrievalPipeline:
         # A clear OOD query still runs the main chunk semantic search in broad
         # mode for diagnostics. Its candidates are retained for audit only and
         # never become Heading evidence or LLM context.
-        if domain_result.get("status") == "OUT_OF_DOMAIN" and not has_previous_conversation_context:
+        if domain_result.get("status") == "OUT_OF_DOMAIN" and not has_previous_immigration_context:
             ood_plan = {
                 "query_scope": "broad",
                 "entities": [],
@@ -422,7 +421,7 @@ class RetrievalPipeline:
 
         plan = dict(plan)
         plan["domain_relevance"] = domain_result
-        if has_previous_conversation_context:
+        if has_previous_immigration_context:
             plan["domain_status"] = "IN_DOMAIN"
             plan["domain_status_source"] = "conversation_context"
         elif domain_result.get("status") == "IN_DOMAIN":
