@@ -71,11 +71,47 @@ RETRIEVAL_EMBEDDING_TASK_TYPE=
 
 Task type kosong (`""`) mempertahankan format vector yang dipakai migrasi dan ingestion saat ini.
 
+## Membangun ulang embedding legacy di SQLite
+
+Migrasi ChromaDB menandai vector historis sebagai `LEGACY_CHROMA_UNVERIFIED` karena identitas model asalnya tidak dibuktikan oleh proses migrasi. Jangan mengganti label tersebut menjadi nama model Gemini hanya berdasarkan dimensi vector.
+
+Gunakan backfill khusus SQLite untuk membuat vector model aktif dari teks yang saat ini tersimpan, tanpa parsing ulang PDF dan tanpa mengubah struktur/ID Heading, Subheading, Alias, atau Chunk. Tool ini mempertahankan vector legacy, memverifikasi ulang `embedding_input_hash` terhadap teks representasi yang direkonstruksi, menulis audit log, dan membuat backup database sebelum penulisan.
+
+Jalankan dry-run terlebih dahulu. Perintah ini tidak mengirim request Gemini dan tidak mengubah database:
+
+```powershell
+python -m database.knowladgebase.rebuild_embeddings
+```
+
+Jika dry-run berhenti dengan pesan hash input tidak cocok, jangan gunakan `--apply`. Versi teks representasi harus ditelusuri terlebih dahulu karena tool sengaja menolak membuat vector dari teks yang belum terbukti sama dengan hash tersimpan.
+
+Jika jumlah target sesuai, jalankan:
+
+```powershell
+python -m database.knowladgebase.rebuild_embeddings --apply
+```
+
+Default batch size adalah 20. Backup dibuat otomatis dengan nama `*.pre_embedding_rebuild_*.sqlite3`. Jika API quota habis atau proses terhenti, vector yang sudah tersimpan dan valid akan dilewati ketika perintah dijalankan ulang. Tool tidak menghapus atau menimpa vector legacy.
+
+Untuk uji terbatas sebelum backfill penuh:
+
+```powershell
+python -m database.knowladgebase.rebuild_embeddings --target chunk --limit 5 --apply
+```
+
+Setelah backfill penuh selesai, jalankan:
+
+```powershell
+python -m retrival.check_sqlite_index
+```
+
+Target index lengkap adalah seluruh Chunk dan metadata aktif memiliki embedding valid dari satu model yang sama. Untuk database hasil audit pada 19 Desember 2026, perkiraan awal berdasarkan vector aktif yang sudah ada adalah 333 Chunk, 16 Heading, 266 Subheading, dan 2.615 Alias yang perlu dibuat ulang (total 3.230 vector). Dry-run tetap menjadi sumber angka aktual sebelum request API dilakukan.
+
 ## Validasi setelah penerapan
 
 ```powershell
 python -m py_compile retrival\domain_relevance.py retrival\sqlite_collections.py retrival\apply_sqlite_backend.py retrival\retrieval_pipeline.py retrival\semantic_query_understanding.py retrival\semantic_retriever.py retrival\test_retrieval_v2.py userquery\query_embedding.py database\embedding.py
-python -m unittest retrival.test_apply_sqlite_backend retrival.test_sqlite_collections retrival.test_semantic_retriever retrival.test_domain_relevance retrival.test_retrieval_domain_gate retrival.test_retrieval_domain_confidence -v
+python -m unittest retrival.test_apply_sqlite_backend retrival.test_sqlite_collections retrival.test_semantic_retriever retrival.test_domain_relevance retrival.test_retrieval_domain_gate retrival.test_retrieval_domain_confidence database.knowladgebase.test_rebuild_embeddings -v
 python -m retrival.check_sqlite_index
 ```
 
