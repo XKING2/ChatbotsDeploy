@@ -158,6 +158,34 @@ class _SQLiteCollectionBase:
                 f"Ditemukan {len(rows)} dokumen aktif: {names}"
             )
 
+    def _choose_embedding_model(self, conn, specs) -> str | None:
+        """Choose ONE model for a whole metadata/chunk collection snapshot.
+
+        Mixing verified and unverified vectors record-by-record creates a single
+        matrix whose rows may belong to different embedding spaces. Prefer the
+        configured model for the whole collection; use legacy only when no valid
+        configured-model vectors exist anywhere in that collection snapshot.
+        """
+        for model in self._model_candidates():
+            for table, id_column, expected_hashes in specs:
+                if not expected_hashes:
+                    continue
+                rows = conn.execute(
+                    f"""SELECT {id_column} AS entity_id, vector, vector_dimension, input_hash
+                        FROM {table}
+                        WHERE task_type = ? AND embedding_model = ?""",
+                    [self.task_type, model],
+                ).fetchall()
+                for row in rows:
+                    entity_id = str(row["entity_id"])
+                    expected_hash = expected_hashes.get(entity_id)
+                    if not expected_hash or row["input_hash"] != expected_hash:
+                        continue
+                    if _decode_vector(row["vector"], row["vector_dimension"]) is not None:
+                        return model
+        return None
+
+
     def _load_snapshot(self):  # pragma: no cover - implemented by subclasses
         raise NotImplementedError
 
@@ -319,32 +347,6 @@ class SQLiteHeadingCollection(_SQLiteCollectionBase):
             "selected_embedding_model": selected_model,
         }
 
-    def _choose_embedding_model(self, conn, specs) -> str | None:
-        """Choose ONE model for a whole metadata/chunk collection snapshot.
-
-        Mixing verified and unverified vectors record-by-record creates a single
-        matrix whose rows may belong to different embedding spaces. Prefer the
-        configured model for the whole collection; use legacy only when no valid
-        configured-model vectors exist anywhere in that collection snapshot.
-        """
-        for model in self._model_candidates():
-            for table, id_column, expected_hashes in specs:
-                if not expected_hashes:
-                    continue
-                rows = conn.execute(
-                    f"""SELECT {id_column} AS entity_id, vector, vector_dimension, input_hash
-                        FROM {table}
-                        WHERE task_type = ? AND embedding_model = ?""",
-                    [self.task_type, model],
-                ).fetchall()
-                for row in rows:
-                    entity_id = str(row["entity_id"])
-                    expected_hash = expected_hashes.get(entity_id)
-                    if not expected_hash or row["input_hash"] != expected_hash:
-                        continue
-                    if _decode_vector(row["vector"], row["vector_dimension"]) is not None:
-                        return model
-        return None
 
     def _read_vectors(
         self,
