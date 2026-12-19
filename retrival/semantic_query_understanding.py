@@ -527,6 +527,7 @@ class SemanticQueryUnderstanding:
                 entity_best[heading_id] = {
                     "score": float(score),
                     "record_type": record_type,
+                    "threshold": float(threshold),
                     "matched_text": record.get("matched_text"),
                 }
             if score >= threshold:
@@ -607,7 +608,7 @@ class SemanticQueryUnderstanding:
             # absolute threshold. RRF ranking alone cannot confirm an entity.
             has_heading_evidence = (
                 heading_score is not None
-                and heading_score >= self.entity_min_similarity
+                and heading_score >= float(entity_record.get("threshold", self.entity_min_similarity))
             )
             has_supporting_detail = (
                 (subheading_score is not None and subheading_score >= self.facet_min_similarity)
@@ -872,6 +873,7 @@ class SemanticQueryUnderstanding:
                 "alias_min_similarity": self.alias_min_similarity,
                 "facet_min_similarity": self.facet_min_similarity,
                 "chunk_min_similarity": self.chunk_min_similarity,
+                "heading_margin": self.domain_heading_margin,
                 "rrf_k": self.rrf_k,
                 "agree_rank": self.agree_rank,
                 "agree_channels": self.agree_channels,
