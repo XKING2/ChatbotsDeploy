@@ -508,6 +508,7 @@ class SemanticQueryUnderstanding:
         heading_rows, sub_rows, chunk_rows = [], [], []
         names = {}
         entity_best = {}
+        entity_raw_best = {}
         subheading_best = {}
         chunk_best = {}
 
@@ -522,16 +523,23 @@ class SemanticQueryUnderstanding:
                 self.alias_min_similarity if record_type == "alias"
                 else self.entity_min_similarity
             )
-            current = entity_best.get(heading_id)
-            if current is None or score > current["score"]:
-                entity_best[heading_id] = {
+            raw_current = entity_raw_best.get(heading_id)
+            if raw_current is None or score > raw_current["score"]:
+                entity_raw_best[heading_id] = {
                     "score": float(score),
                     "record_type": record_type,
-                    "threshold": float(threshold),
                     "matched_text": record.get("matched_text"),
                 }
             if score >= threshold:
                 heading_rows.append((heading_id, score))
+                current = entity_best.get(heading_id)
+                if current is None or score > current["score"]:
+                    entity_best[heading_id] = {
+                        "score": float(score),
+                        "record_type": record_type,
+                        "threshold": float(threshold),
+                        "matched_text": record.get("matched_text"),
+                    }
 
         for record in self._records["facet"]:
             heading_id = record["heading_id"]
@@ -570,7 +578,8 @@ class SemanticQueryUnderstanding:
         agree_rank = min(self.agree_rank, max(1, total // 3))
 
         all_ids = (
-            set(entity_best)
+            set(entity_raw_best)
+            | set(entity_best)
             | set(subheading_best)
             | set(chunk_best)
         )
@@ -595,8 +604,13 @@ class SemanticQueryUnderstanding:
                 1 for rank in channel_ranks.values() if rank <= agree_rank
             )
             entity_record = entity_best.get(heading_id) or {}
+            raw_entity_record = entity_raw_best.get(heading_id) or {}
             similarity_values = [
-                value for value in channel_scores.values() if value is not None
+                value for value in (
+                    raw_entity_record.get("score"),
+                    subheading_score,
+                    chunk_score,
+                ) if value is not None
             ]
             matched_channels = sorted(votes)
             heading_score = channel_scores["heading"]
@@ -625,6 +639,7 @@ class SemanticQueryUnderstanding:
                 "heading": names.get(heading_id, heading_id),
                 "similarity": max(similarity_values) if similarity_values else 0.0,
                 "name_similarity": float(heading_score or 0.0),
+                "raw_name_similarity": float(raw_entity_record.get("score") or 0.0),
                 "subheading_similarity": subheading_score,
                 "chunk_similarity": chunk_score,
                 "channel_scores": channel_scores,
@@ -632,8 +647,14 @@ class SemanticQueryUnderstanding:
                 "channel_ranks": channel_ranks,
                 "agreeing_channels": agreeing_channels,
                 "matched_by": ",".join(matched_channels),
-                "matched_text": entity_record.get("matched_text"),
-                "matched_record_type": entity_record.get("record_type"),
+                "matched_text": (
+                    entity_record.get("matched_text")
+                    or raw_entity_record.get("matched_text")
+                ),
+                "matched_record_type": (
+                    entity_record.get("record_type")
+                    or raw_entity_record.get("record_type")
+                ),
                 "heading_confirmed": bool(heading_confirmed),
                 "qualified_channels": matched_channels,
             })
