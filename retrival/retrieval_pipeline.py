@@ -358,7 +358,7 @@ class RetrievalPipeline:
                     query_plan=ood_plan,
                 )
             timings["semantic_retrieval"] = clock() - search_mark
-            timings["domain_validation"] = clock() - mark
+            timings["domain_validation"] = timings.get("domain_detection", 0.0)
             timings["retrieval_total"] = clock() - started
             diagnostics = {
                 "query_scope": "out_of_domain",
@@ -486,7 +486,7 @@ class RetrievalPipeline:
         # either the independent domain prototypes or threshold-qualified Heading
         # evidence confirms immigration relevance.
         if plan.get("domain_status") == "UNCERTAIN":
-            timings["domain_validation"] = clock() - mark
+            timings["domain_validation"] = timings.get("domain_detection", 0.0)
             timings["retrieval_total"] = clock() - started
             diagnostics = {
                 "query_scope": "domain_uncertain",
