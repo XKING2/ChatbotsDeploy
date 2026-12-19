@@ -358,13 +358,16 @@ def print_verbose_diagnostics(
             f"| similarity={fmt(facet.get('similarity'), 5)}"
         )
 
-    if query_embedding is not None:
+    if query_embedding is not None and str(plan.get("domain_status") or "").upper() != "OUT_OF_DOMAIN":
         print_entity_matches(pipeline.understanding, query_embedding)
         print_facet_matches(
             pipeline.understanding,
             query_embedding,
             allowed_heading_ids=plan.get("entity_ids") or [],
         )
+    elif str(plan.get("domain_status") or "").upper() == "OUT_OF_DOMAIN":
+        print_separator("HEADING / ALIAS DETAIL — SKIPPED")
+        print("Pencocokan Heading dan Alias dilewati karena domain gate menetapkan OUT_OF_DOMAIN.")
 
     print_chunk_list(
         "GLOBAL PROBE — TOP CHUNKS BEFORE SCOPE SELECTION",
