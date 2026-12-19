@@ -77,10 +77,16 @@ python -m unittest retrival.test_apply_sqlite_backend retrival.test_sqlite_colle
 python -m retrival.check_sqlite_index
 ```
 
-Jalankan diagnostic retrieval. Tidak ada opsi reranker karena cross-encoder lokal sudah dilepas dari jalur retrieval:
+Jalankan diagnostic retrieval. Output default dibuat ringkas dalam tiga bagian: **HEADING SEMANTIC SEARCH**, **HEADING VALIDATION**, dan **CHUNK SEMANTIC SEARCH**. Tidak ada opsi reranker karena cross-encoder lokal sudah dilepas dari jalur retrieval:
 
 ```powershell
 python -m retrival.test_retrieval_v2 "berapa biaya perpanjangan Visa on Arrival?"
+```
+
+Untuk melihat seluruh detail audit (embedding, ranking RRF, alias, subheading, global probe, daftar kandidat chunk, dan score threshold), tambahkan opsi `--verbose`:
+
+```powershell
+python -m retrival.test_retrieval_v2 "berapa biaya perpanjangan Visa on Arrival?" --verbose
 ```
 
 Threshold awal bersifat konfigurabel dan harus dikalibrasi kembali menggunakan dataset pengujian K1/K2/K3. Contoh konfigurasi awal:
