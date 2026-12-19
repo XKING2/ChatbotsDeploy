@@ -90,6 +90,22 @@ class RetrievalPipeline:
             intent_cache_path=intent_cache_path,
         )
         self.retriever = SemanticRetriever(chunk_collection, top_k=top_k, **(retriever_options or {}))
+
+        # A query vector cannot be compared safely when Heading metadata and
+        # Chunk vectors were selected from different embedding models.
+        if storage_backend == "sqlite":
+            heading_diagnostics = getattr(heading_collection, "diagnostics", None)
+            chunk_diagnostics = getattr(chunk_collection, "diagnostics", None)
+            if callable(heading_diagnostics) and callable(chunk_diagnostics):
+                heading_models = set(heading_diagnostics().get("embedding_models") or [])
+                chunk_models = set(chunk_diagnostics().get("embedding_models") or [])
+                if heading_models and chunk_models and heading_models != chunk_models:
+                    raise RuntimeError(
+                        "Model embedding indeks Heading dan Chunk tidak konsisten: "
+                        f"Heading={sorted(heading_models)}, Chunk={sorted(chunk_models)}. "
+                        "Jangan jalankan retrieval sebelum seluruh vector dibuat ulang "
+                        "dengan model embedding yang sama."
+                    )
         self.top_k = int(top_k)
 
     # ----------------------------------------------------------- hasil
