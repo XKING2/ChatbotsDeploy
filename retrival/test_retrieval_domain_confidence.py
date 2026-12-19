@@ -147,6 +147,35 @@ class RetrievalDomainConfidenceTests(unittest.TestCase):
         self.assertAlmostEqual(result["candidate_diagnostics"]["min_score_threshold"], 0.30)
         self.assertEqual(result["candidate_diagnostics"]["final_chunk_count"], 0)
 
+    def test_follow_up_with_previous_immigration_context_is_not_rejected_as_ood(self):
+        pipeline = self._make_pipeline()
+        plan = {
+            "query_scope": "broad",
+            "resolution_reason": "no_confirmed_service",
+            "predicted_intent": "specific",
+            "intent_similarity": 0.49,
+            "intent_margin": 0.002,
+            "uncertain_intent": True,
+            "domain_confident": False,
+            "entities": [],
+            "entity_ids": [],
+            "facets": [],
+            "facet_names": [],
+            "scope_warning": "no_confirmed_service_broad_retrieval",
+            "heading_ranking": [],
+        }
+        pipeline.understanding.analyze = lambda *_args, **_kwargs: plan
+
+        result = pipeline.retrieve(
+            "Berapa biayanya?",
+            previous_heading="PERPANJANGAN IZIN TINGGAL TERBATAS",
+            previous_question="Bagaimana cara memperpanjang KITAS?",
+            previous_context="Informasi layanan perpanjangan ITAS.",
+        )
+
+        self.assertEqual(result["status"], "found")
+        self.assertTrue(result["found"])
+
     def test_confident_heading_evidence_is_not_rejected_even_when_intent_is_uncertain(self):
         pipeline = self._make_pipeline()
         plan = {
