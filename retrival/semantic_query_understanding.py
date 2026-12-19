@@ -193,6 +193,8 @@ class SemanticQueryUnderstanding:
         self.agree_channels = max(1, int(agree_channels))
 
         # One margin is used consistently for the final Heading decision.
+        if domain_heading_margin is None and dominance_gap is not None:
+            domain_heading_margin = float(dominance_gap)
         if domain_heading_margin is None:
             raw_margin = os.getenv("RETRIEVAL_MIN_HEADING_MARGIN", "0.02").strip()
             try:
@@ -605,6 +607,10 @@ class SemanticQueryUnderstanding:
             )
             entity_record = entity_best.get(heading_id) or {}
             raw_entity_record = entity_raw_best.get(heading_id) or {}
+            matched_channels = sorted(votes)
+            heading_score = channel_scores["heading"]
+            subheading_score = channel_scores["subheading"]
+            chunk_score = channel_scores["chunk"]
             similarity_values = [
                 value for value in (
                     raw_entity_record.get("score"),
@@ -612,10 +618,6 @@ class SemanticQueryUnderstanding:
                     chunk_score,
                 ) if value is not None
             ]
-            matched_channels = sorted(votes)
-            heading_score = channel_scores["heading"]
-            subheading_score = channel_scores["subheading"]
-            chunk_score = channel_scores["chunk"]
 
             # A service is only eligible when its Heading/Alias score is strong
             # AND at least one independent detail channel also passes its own
