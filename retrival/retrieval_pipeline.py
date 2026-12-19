@@ -77,7 +77,14 @@ class RetrievalPipeline:
         self.heading_collection = heading_collection
         self.chunk_collection = chunk_collection
         self.storage_backend = storage_backend
-        self.domain_gate = domain_gate or SemanticDomainGate(embedding_fn=embedding_fn)
+        self.domain_gate = (
+            domain_gate
+            if domain_gate is not None
+            else SemanticDomainGate(embedding_fn=embedding_fn)
+        )
+        self.retriever = SemanticRetriever(
+            chunk_collection, top_k=top_k, **(retriever_options or {})
+        )
         self.understanding = SemanticQueryUnderstanding(
             heading_collection=heading_collection,
             embedding_fn=embedding_fn,
@@ -86,10 +93,10 @@ class RetrievalPipeline:
             intent_min_margin=intent_min_margin,
             entity_min_similarity=entity_min_similarity,
             facet_min_similarity=facet_min_similarity,
+            chunk_min_similarity=self.retriever.min_score_threshold,
             domain_heading_margin=domain_heading_margin,
             intent_cache_path=intent_cache_path,
         )
-        self.retriever = SemanticRetriever(chunk_collection, top_k=top_k, **(retriever_options or {}))
 
         # A query vector cannot be compared safely when Heading metadata and
         # Chunk vectors were selected from different embedding models.
