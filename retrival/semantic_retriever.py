@@ -21,6 +21,7 @@ class SemanticRetriever:
         broad_max_per_heading: int = 2,
         per_entity_k: int = 4,
         min_score_threshold: float | None = None,
+        enable_global_rescue: bool | None = None,
     ):
         if not isinstance(top_k, int) or top_k < 1:
             raise ValueError("top_k harus minimal 1.")
@@ -36,7 +37,7 @@ class SemanticRetriever:
         self.broad_max_per_heading = max(1, int(broad_max_per_heading))
         self.per_entity_k = max(1, int(per_entity_k))
         if min_score_threshold is None:
-            raw_threshold = os.getenv("RETRIEVAL_MIN_CHUNK_SCORE", "0.30").strip()
+            raw_threshold = os.getenv("RETRIEVAL_MIN_CHUNK_SCORE", "0.55").strip()
             try:
                 min_score_threshold = float(raw_threshold)
             except ValueError as exc:
@@ -49,6 +50,10 @@ class SemanticRetriever:
                 "min_score_threshold harus berupa angka finite antara -1 dan 1."
             )
         self.min_score_threshold = threshold
+        if enable_global_rescue is None:
+            raw_rescue = os.getenv("RETRIEVAL_ENABLE_GLOBAL_RESCUE", "0").strip().lower()
+            enable_global_rescue = raw_rescue in {"1", "true", "yes", "on"}
+        self.enable_global_rescue = bool(enable_global_rescue)
 
     # ---------------------------------------------------------- dasar
     @staticmethod
@@ -178,38 +183,47 @@ class SemanticRetriever:
 
     # ---------------------------------------------------------- per scope
     def _specific(self, query_embedding, heading_id, probe):
-        scoped = self._query(query_embedding, self.scoped_k,
-                             {"heading_id": heading_id}, "scoped")
-        scoped = self._by_score(scoped)
-        have = {r["id"] for r in scoped}
-        best = scoped[0]["score"] if scoped and scoped[0]["score"] is not None else None
+        scoped = self._query(
+            query_embedding, self.scoped_k,
+            {"heading_id": heading_id}, "scoped"
+        )
+        scoped = self._by_score(self._apply_score_threshold(scoped))
+        if not self.enable_global_rescue or not scoped or self.rescue_max <= 0:
+            return scoped
 
-        # Rescue: chunk global yang peringkatnya atas atau skornya dekat chunk terbaik.
-        # Jawaban sering berada di heading lain (mis. FAQ) dengan cosine yang rapat.
+        # Cross-heading rescue is opt-in. A rank-only match is never enough:
+        # rescued evidence must be close to the best scoped chunk AND inside
+        # the configured probe rank window.
+        have = {row["id"] for row in scoped}
+        best = scoped[0]["score"]
         rescued = []
         for item in probe or []:
             if item["id"] in have:
                 continue
-            near_rank = item["retrieval_rank"] <= self.rescue_rank
-            near_score = (best is not None and item["score"] is not None
-                          and item["score"] >= best - self.rescue_margin)
-            if near_rank or near_score:
-                item = dict(item)
-                item["selection_role"] = "global_rescue"
-                rescued.append(item)
+            score = item.get("score")
+            if score is None or item.get("retrieval_rank", 10**9) > self.rescue_rank:
+                continue
+            if float(score) < self.min_score_threshold:
+                continue
+            if float(score) < float(best) - self.rescue_margin:
+                continue
+            item = dict(item)
+            item["selection_role"] = "global_rescue"
+            rescued.append(item)
         rescued = self._by_score(rescued)[: self.rescue_max]
         return self._by_score(scoped + rescued)
 
     def _multi_entity(self, query_embedding, heading_ids, probe):
+        # Each selected service is searched independently. Do not inject arbitrary
+        # global top chunks into a multi-service result.
         rows = []
         for heading_id in heading_ids:
-            part = self._query(query_embedding, self.per_entity_k,
-                               {"heading_id": heading_id}, "entity_scoped")
+            part = self._query(
+                query_embedding, self.per_entity_k,
+                {"heading_id": heading_id}, "entity_scoped"
+            )
             rows.extend(part)
-        have = {r["id"] for r in rows}
-        rows.extend(dict(i, selection_role="global_rescue") for i in (probe or [])[:3]
-                    if i["id"] not in have)
-        return self._by_score(rows)
+        return self._by_score(self._apply_score_threshold(rows))
 
     def search(self, query_embedding, query_plan: dict, probe=None):
         """Kembalikan kandidat (terurut cosine). Heading katalog (jika ada) di posisi pertama."""
