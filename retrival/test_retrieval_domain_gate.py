@@ -30,14 +30,18 @@ class HighScoreChunkCollection:
 
 class StubDomainGate:
     def __init__(self, status):
-        self.status = status
+        self.statuses = list(status) if isinstance(status, (list, tuple)) else [status]
+        self.calls = 0
 
     def classify(self, _embedding):
+        index = min(self.calls, len(self.statuses) - 1)
+        status = self.statuses[index]
+        self.calls += 1
         return {
-            "status": self.status,
-            "domain_score": 0.80 if self.status == "IN_DOMAIN" else 0.40,
-            "out_domain_score": 0.80 if self.status == "OUT_OF_DOMAIN" else 0.40,
-            "domain_margin": 0.40 if self.status == "IN_DOMAIN" else -0.40,
+            "status": status,
+            "domain_score": 0.80 if status == "IN_DOMAIN" else 0.40,
+            "out_domain_score": 0.80 if status == "OUT_OF_DOMAIN" else 0.40,
+            "domain_margin": 0.40 if status == "IN_DOMAIN" else (-0.40 if status == "OUT_OF_DOMAIN" else 0.0),
             "min_domain_similarity": 0.55,
             "min_out_domain_similarity": 0.55,
             "min_margin": 0.03,
@@ -87,22 +91,29 @@ class RetrievalDomainGateTests(unittest.TestCase):
             domain_gate=StubDomainGate(domain_status),
         )
 
-    def test_clear_ood_skips_heading_ranking_but_still_runs_global_chunk_search(self):
+    def test_clear_ood_stops_before_probe_and_chunk_search(self):
         pipeline = self._make_pipeline("OUT_OF_DOMAIN")
         analyze_calls = []
+        probe_calls = []
         search_calls = []
         original_analyze = pipeline.understanding.analyze
+        original_probe = pipeline.retriever.probe
         original_search = pipeline.retriever.search
 
         def tracked_analyze(*args, **kwargs):
             analyze_calls.append(True)
             return original_analyze(*args, **kwargs)
 
+        def tracked_probe(*args, **kwargs):
+            probe_calls.append(True)
+            return original_probe(*args, **kwargs)
+
         def tracked_search(*args, **kwargs):
-            search_calls.append(args[1].get("query_scope"))
+            search_calls.append(True)
             return original_search(*args, **kwargs)
 
         pipeline.understanding.analyze = tracked_analyze
+        pipeline.retriever.probe = tracked_probe
         pipeline.retriever.search = tracked_search
 
         result = pipeline.retrieve("Bagaimana cara memperbaiki motherboard laptop?")
@@ -114,12 +125,15 @@ class RetrievalDomainGateTests(unittest.TestCase):
         self.assertEqual(result["query_plan"]["entities"], [])
         self.assertEqual(result["query_plan"]["heading_ranking"], [])
         self.assertEqual(analyze_calls, [])
-        self.assertEqual(search_calls, ["broad"])
-        self.assertTrue(result["candidate_diagnostics"]["semantic_search_executed"])
+        self.assertEqual(probe_calls, [])
+        self.assertEqual(search_calls, [])
+        self.assertFalse(result["candidate_diagnostics"]["probe_executed"])
+        self.assertFalse(result["candidate_diagnostics"]["semantic_search_executed"])
         self.assertTrue(result["candidate_diagnostics"]["heading_ranking_skipped"])
         self.assertEqual(result["candidate_diagnostics"]["final_chunk_count"], 0)
         self.assertEqual(result["relevant_chunks"], [])
-        self.assertEqual(len(result["audit_candidates"]), 1)
+        self.assertEqual(result["raw_results"], [])
+        self.assertEqual(result["audit_candidates"], [])
 
     def test_uncertain_domain_withholds_chunks_from_llm(self):
         pipeline = self._make_pipeline("UNCERTAIN")
@@ -156,25 +170,45 @@ class RetrievalDomainGateTests(unittest.TestCase):
         self.assertEqual(result["status"], "out_of_domain")
         self.assertFalse(result["found"])
         self.assertEqual(analyze_calls, [])
+        self.assertFalse(result["candidate_diagnostics"]["probe_executed"])
+        self.assertFalse(result["candidate_diagnostics"]["semantic_search_executed"])
         self.assertTrue(result["candidate_diagnostics"]["heading_ranking_skipped"])
 
-    def test_previous_immigration_context_bypasses_standalone_domain_gate(self):
+    def test_previous_heading_does_not_bypass_explicit_ood_query(self):
         pipeline = self._make_pipeline("OUT_OF_DOMAIN")
+
+        result = pipeline.retrieve(
+            "Bagaimana cara memperbaiki motherboard laptop?",
+            previous_heading="PERPANJANGAN IZIN TINGGAL TERBATAS",
+            previous_question="Bagaimana cara memperpanjang KITAS?",
+            previous_context="Informasi layanan keimigrasian.",
+        )
+
+        self.assertEqual(result["status"], "out_of_domain")
+        self.assertFalse(result["found"])
+        self.assertEqual(pipeline.domain_gate.calls, 1)
+        self.assertFalse(result["candidate_diagnostics"]["probe_executed"])
+
+    def test_ambiguous_followup_is_resolved_with_previous_question_and_heading(self):
+        embedded_texts = []
+        pipeline = self._make_pipeline(["UNCERTAIN", "IN_DOMAIN"])
+        pipeline.embedding_fn = lambda value: embedded_texts.append(value) or [1.0, 0.0]
+        pipeline.domain_gate = StubDomainGate(["UNCERTAIN", "IN_DOMAIN"])
 
         result = pipeline.retrieve(
             "Berapa biayanya?",
             previous_heading="PERPANJANGAN IZIN TINGGAL TERBATAS",
             previous_question="Bagaimana cara memperpanjang KITAS?",
-            previous_context="Informasi layanan perpanjangan ITAS.",
         )
 
-        self.assertEqual(result["status"], "found")
-        self.assertTrue(result["domain_relevant"])
+        self.assertEqual(pipeline.domain_gate.calls, 2)
+        self.assertEqual(len(embedded_texts), 2)
+        self.assertIn("Pertanyaan lanjutan saat ini: Berapa biayanya?", embedded_texts[1])
+        self.assertIn("PERPANJANGAN IZIN TINGGAL TERBATAS", embedded_texts[1])
         self.assertEqual(result["query_plan"]["domain_status"], "IN_DOMAIN")
-        self.assertEqual(
-            result["query_plan"]["domain_status_source"],
-            "conversation_context",
-        )
+        self.assertEqual(result["query_plan"]["domain_status_source"], "contextual_follow_up")
+        self.assertTrue(result["query_plan"]["contextualized_followup"])
+        self.assertTrue(result["found"])
 
 
 if __name__ == "__main__":

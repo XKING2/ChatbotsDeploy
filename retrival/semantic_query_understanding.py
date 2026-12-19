@@ -84,7 +84,7 @@ DEFAULT_INTENT_REFERENCES = {
     ),
 }
 
-_CACHE_FORMAT_VERSION = 1
+_CACHE_FORMAT_VERSION = 2
 _PROCESS_CACHE: dict[str, dict[str, list[float]]] = {}
 _PROCESS_CACHE_LOCK = threading.RLock()
 
@@ -108,6 +108,8 @@ def _embedding_model_signature(embedding_fn) -> str:
         parts.extend([
             str(getattr(config, "EMBEDDING_MODEL_1", "")),
             str(getattr(config, "EMBEDDING_MODEL_2", "")),
+            str(getattr(config, "RETRIEVAL_EMBEDDING_MODEL", "")),
+            str(getattr(config, "RETRIEVAL_EMBEDDING_TASK_TYPE", "")),
         ])
     except Exception:
         pass

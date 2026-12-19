@@ -1,0 +1,45 @@
+name: Retrieval and evidence-gate regression
+
+on:
+  push:
+    branches:
+      - fix/retrieval-k1-k2-k3-evidence-gate
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  retrieval-regression:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install minimal runtime dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install numpy google-genai python-dotenv
+
+      - name: Compile application modules
+        run: |
+          python -m compileall -q retrival LLM userquery util
+
+      - name: Run retrieval and evidence-gate regression tests
+        env:
+          PYTHONPATH: .
+        run: |
+          python -m unittest -v \
+            retrival.test_retrieval_domain_gate \
+            retrival.test_retrieval_domain_confidence \
+            retrival.test_domain_relevance \
+            retrival.test_semantic_retriever \
+            LLM.test_evidence_verifier \
+            LLM.test_chatbot_evidence_gate
