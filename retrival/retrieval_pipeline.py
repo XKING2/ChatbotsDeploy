@@ -335,7 +335,20 @@ class RetrievalPipeline:
             bool(plan.get("uncertain_intent"))
             and plan.get("predicted_intent") != "global"
         )
-        if uncertain_non_global_intent and not plan.get("domain_confident", False):
+        has_previous_conversation_context = any(
+            value is not None and str(value).strip()
+            for value in (
+                previous_heading,
+                previous_heading_id,
+                previous_question,
+                previous_context,
+            )
+        )
+        if (
+            uncertain_non_global_intent
+            and not plan.get("domain_confident", False)
+            and not has_previous_conversation_context
+        ):
             original_scope = plan.get("query_scope")
             plan = dict(plan)
             plan.update({
