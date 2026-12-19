@@ -212,17 +212,37 @@ class SQLiteHeadingCollection(_SQLiteCollectionBase):
                    ORDER BY a.alias_scope, a.alias_text"""
             ).fetchall()
 
+            heading_hashes = {
+                row["heading_id"]: row["embedding_input_hash"]
+                for row in active_heading_rows
+            }
+            subheading_hashes = {
+                row["subheading_id"]: row["embedding_input_hash"]
+                for row in active_subheading_rows
+            }
+            alias_hashes = {
+                row["alias_id"]: row["embedding_input_hash"]
+                for row in active_alias_rows
+            }
+            selected_model = self._choose_embedding_model(
+                conn,
+                [
+                    ("heading_embeddings", "heading_id", heading_hashes),
+                    ("subheading_embeddings", "subheading_id", subheading_hashes),
+                    ("alias_embeddings", "alias_id", alias_hashes),
+                ],
+            )
             heading_vectors = self._read_vectors(
-                conn, "heading_embeddings", "heading_id",
-                {row["heading_id"]: row["embedding_input_hash"] for row in active_heading_rows},
+                conn, "heading_embeddings", "heading_id", heading_hashes,
+                selected_model=selected_model,
             )
             subheading_vectors = self._read_vectors(
-                conn, "subheading_embeddings", "subheading_id",
-                {row["subheading_id"]: row["embedding_input_hash"] for row in active_subheading_rows},
+                conn, "subheading_embeddings", "subheading_id", subheading_hashes,
+                selected_model=selected_model,
             )
             alias_vectors = self._read_vectors(
-                conn, "alias_embeddings", "alias_id",
-                {row["alias_id"]: row["embedding_input_hash"] for row in active_alias_rows},
+                conn, "alias_embeddings", "alias_id", alias_hashes,
+                selected_model=selected_model,
             )
         finally:
             conn.close()
@@ -298,27 +318,50 @@ class SQLiteHeadingCollection(_SQLiteCollectionBase):
             "embedding_models": sorted(models_used),
         }
 
+    def _choose_embedding_model(self, conn, specs) -> str | None:
+        """Choose ONE model for a whole metadata/chunk collection snapshot.
+
+        Mixing verified and unverified vectors record-by-record creates a single
+        matrix whose rows may belong to different embedding spaces. Prefer the
+        configured model for the whole collection; use legacy only when no valid
+        configured-model vectors exist anywhere in that collection snapshot.
+        """
+        for model in self._model_candidates():
+            for table, id_column, expected_hashes in specs:
+                if not expected_hashes:
+                    continue
+                rows = conn.execute(
+                    f"""SELECT {id_column} AS entity_id, vector, vector_dimension, input_hash
+                        FROM {table}
+                        WHERE task_type = ? AND embedding_model = ?""",
+                    [self.task_type, model],
+                ).fetchall()
+                for row in rows:
+                    entity_id = str(row["entity_id"])
+                    expected_hash = expected_hashes.get(entity_id)
+                    if not expected_hash or row["input_hash"] != expected_hash:
+                        continue
+                    if _decode_vector(row["vector"], row["vector_dimension"]) is not None:
+                        return model
+        return None
+
     def _read_vectors(
         self,
         conn,
         table: str,
         id_column: str,
         expected_hashes: dict[str, str | None],
+        selected_model: str | None = None,
     ) -> dict[str, dict[str, Any]]:
-        if not expected_hashes:
+        if not expected_hashes or not selected_model:
             return {}
-        candidates = self._model_candidates()
-        if not candidates:
-            return {}
-        placeholders = ",".join("?" for _ in candidates)
         rows = conn.execute(
             f"""SELECT {id_column} AS entity_id, embedding_model, task_type,
                        vector, vector_dimension, input_hash
                 FROM {table}
-                WHERE task_type = ? AND embedding_model IN ({placeholders})""",
-            [self.task_type, *candidates],
+                WHERE task_type = ? AND embedding_model = ?""",
+            [self.task_type, selected_model],
         ).fetchall()
-        priority = {model: self._model_order(model) for model in candidates}
         selected: dict[str, dict[str, Any]] = {}
         for row in rows:
             entity_id = str(row["entity_id"])
@@ -328,14 +371,11 @@ class SQLiteHeadingCollection(_SQLiteCollectionBase):
             vector = _decode_vector(row["vector"], row["vector_dimension"])
             if vector is None:
                 continue
-            model = str(row["embedding_model"])
-            current = selected.get(entity_id)
-            if current is None or priority.get(model, 99) < priority.get(current["embedding_model"], 99):
-                selected[entity_id] = {
-                    "vector": vector,
-                    "embedding_model": model,
-                    "input_hash": str(row["input_hash"]),
-                }
+            selected[entity_id] = {
+                "vector": vector,
+                "embedding_model": str(row["embedding_model"]),
+                "input_hash": str(row["input_hash"]),
+            }
         return selected
 
     def get(self, *, include=None, limit: int | None = None, offset: int = 0, **_kwargs) -> dict:
@@ -403,7 +443,13 @@ class SQLiteChunkCollection(_SQLiteCollectionBase):
             expected_hashes = {
                 str(row["chunk_id"]): row["embedding_input_hash"] for row in rows
             }
-            vector_map = self._read_chunk_vectors(conn, expected_hashes)
+            selected_model = self._choose_embedding_model(
+                conn,
+                [("chunk_embeddings", "chunk_id", expected_hashes)],
+            )
+            vector_map = self._read_chunk_vectors(
+                conn, expected_hashes, selected_model=selected_model
+            )
         finally:
             conn.close()
 
@@ -462,21 +508,17 @@ class SQLiteChunkCollection(_SQLiteCollectionBase):
         self,
         conn,
         expected_hashes: dict[str, str | None],
+        selected_model: str | None = None,
     ) -> dict[str, dict[str, Any]]:
-        if not expected_hashes:
+        if not expected_hashes or not selected_model:
             return {}
-        candidates = self._model_candidates()
-        if not candidates:
-            return {}
-        placeholders = ",".join("?" for _ in candidates)
         rows = conn.execute(
-            f"""SELECT chunk_id, embedding_model, task_type, vector,
-                       vector_dimension, input_hash
-                FROM chunk_embeddings
-                WHERE task_type = ? AND embedding_model IN ({placeholders})""",
-            [self.task_type, *candidates],
+            """SELECT chunk_id, embedding_model, task_type, vector,
+                      vector_dimension, input_hash
+               FROM chunk_embeddings
+               WHERE task_type = ? AND embedding_model = ?""",
+            [self.task_type, selected_model],
         ).fetchall()
-        priority = {model: self._model_order(model) for model in candidates}
         selected: dict[str, dict[str, Any]] = {}
         for row in rows:
             chunk_id = str(row["chunk_id"])
@@ -488,14 +530,11 @@ class SQLiteChunkCollection(_SQLiteCollectionBase):
             vector = _decode_vector(row["vector"], row["vector_dimension"])
             if vector is None:
                 continue
-            model = str(row["embedding_model"])
-            current = selected.get(chunk_id)
-            if current is None or priority.get(model, 99) < priority.get(current["embedding_model"], 99):
-                selected[chunk_id] = {
-                    "vector": vector,
-                    "embedding_model": model,
-                    "input_hash": str(row["input_hash"]),
-                }
+            selected[chunk_id] = {
+                "vector": vector,
+                "embedding_model": str(row["embedding_model"]),
+                "input_hash": str(row["input_hash"]),
+            }
         return selected
 
     def count(self) -> int:
