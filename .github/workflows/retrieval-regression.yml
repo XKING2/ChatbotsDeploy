@@ -27,7 +27,7 @@ jobs:
       - name: Install minimal runtime dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install numpy google-genai python-dotenv
+          python -m pip install numpy google-genai python-dotenv lingua-language-detector>=2.0.2
 
       - name: Compile application modules
         run: |
@@ -48,6 +48,7 @@ jobs:
             LLM.test_evidence_verifier \
             LLM.test_chatbot_evidence_gate \
             LLM.test_uncertain_response_prompt \
+            LLM.test_out_of_domain_response \
             database.knowladgebase.test_alias_display_order \
             database.knowladgebase.test_knowledge_gap_management
           python -m database.knowladgebase.test_knowledge_base_migration
