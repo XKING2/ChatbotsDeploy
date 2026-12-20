@@ -26,7 +26,7 @@ from typing import Any, Iterator
 from config import KNOWLEDGE_DB_PATH
 
 DB_PATH = Path(KNOWLEDGE_DB_PATH).expanduser()
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 
 SCHEMA_SQL = r"""
@@ -530,6 +530,26 @@ CREATE INDEX IF NOT EXISTS idx_document_staging_hash
     ON document_upload_staging(file_sha256);
 """
 
+
+MIGRATION_V5_SQL = r"""
+-- Versi 5: semua query menyimpan snapshot retrieval dan asal pencatatan.
+-- LIVE_CHAT membedakan interaksi pengunjung dari pengujian benchmark.
+ALTER TABLE query_logs ADD COLUMN source_type TEXT NOT NULL DEFAULT 'LIVE_CHAT'
+    CHECK (source_type IN ('LIVE_CHAT', 'HALLUCINATION_EVALUATION'));
+ALTER TABLE query_logs ADD COLUMN source_run_id TEXT;
+ALTER TABLE query_logs ADD COLUMN source_case_id TEXT;
+ALTER TABLE query_logs ADD COLUMN source_category TEXT;
+ALTER TABLE query_logs ADD COLUMN source_language TEXT;
+ALTER TABLE query_logs ADD COLUMN retrieval_snapshot_json TEXT NOT NULL DEFAULT '{}';
+
+CREATE INDEX IF NOT EXISTS idx_query_logs_source_type_created
+    ON query_logs(source_type, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_query_logs_source_run
+    ON query_logs(source_run_id, source_case_id);
+CREATE INDEX IF NOT EXISTS idx_query_logs_source_category
+    ON query_logs(source_type, source_category, created_at DESC);
+"""
+
 def migrate_database(conn: sqlite3.Connection) -> int:
     """Migrasikan database secara berurutan dan atomik hingga schema terkini."""
     version = int(conn.execute("PRAGMA user_version").fetchone()[0])
@@ -583,6 +603,19 @@ def migrate_database(conn: sqlite3.Connection) -> int:
                 conn.rollback()
             raise
         version = 4
+
+    if version == 4:
+        try:
+            conn.executescript(
+                "BEGIN IMMEDIATE;\n"
+                + MIGRATION_V5_SQL
+                + "\nPRAGMA user_version = 5;\nCOMMIT;"
+            )
+        except Exception:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
+        version = 5
 
     return version
 

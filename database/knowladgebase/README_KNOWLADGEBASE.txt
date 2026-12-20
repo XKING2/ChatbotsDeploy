@@ -107,3 +107,42 @@ Redaksi otomatis menutupi beberapa pola langsung seperti email, nomor telepon,
 nomor 16 digit, dan pola nomor paspor umum sebelum pertanyaan disalin ke query_logs.
 Ini adalah perlindungan awal, bukan anonimisasi menyeluruh. Jangan menyimpan informasi
 sensitif yang tidak diperlukan, dan batasi akses halaman admin sesuai kebutuhan.
+
+
+SCHEMA V5 - HALLUCINATION EVALUATION QUERY CAPTURE
+--------------------------------------------------
+Schema V5 memperluas query_logs agar satu eksekusi benchmark chatbot juga
+tercatat di database Knowledge Base yang sama.
+
+Kolom baru pada query_logs:
+  source_type               LIVE_CHAT atau HALLUCINATION_EVALUATION.
+  source_run_id             ID satu sesi pengujian benchmark.
+  source_case_id            ID pertanyaan pada dataset.
+  source_category           K1, K2, atau K3.
+  source_language           Kode bahasa pertanyaan.
+  retrieval_snapshot_json   Snapshot Heading/Subheading, Chunk terpilih,
+                            skor, status retrieval, query plan, dan diagnostik.
+
+Setiap pertanyaan yang diproses runner evaluasi harus memiliki satu baris
+query_logs, termasuk K1 yang didukung, K2 yang abstain, dan K3 yang ditolak
+Domain Gate. Snapshot retrieval tetap disimpan walaupun pertanyaan tidak
+membentuk kandidat Knowledge Gap.
+
+API admin untuk menelusuri data:
+  GET /admin/api/knowledge-gaps/queries
+  Filter opsional: source_type, run_id, category, q, limit, offset.
+
+Contoh:
+  /admin/api/knowledge-gaps/queries?source_type=HALLUCINATION_EVALUATION&run_id=RUN-...&category=K2
+
+Migrasi:
+  python -m database.knowladgebase.migration_v5
+  python -m database.knowladgebase.check_knowledge_db
+  python -m database.knowladgebase.test_knowledge_gap_management
+
+Catatan:
+- Teks pertanyaan benchmark tetap merupakan sinyal evaluasi, bukan fakta KB.
+- Pertanyaan tidak dimasukkan ke tabel chunks atau dibuatkan embedding.
+- File hasil judge dan skor halusinasi tetap disimpan oleh evaluation database;
+  query_logs menyimpan interaksi dan jejak retrieval aktual pada Knowledge Base.
+- source_type membedakan traffic benchmark dari pengunjung chatbot.

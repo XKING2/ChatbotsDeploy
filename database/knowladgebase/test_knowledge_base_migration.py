@@ -1,4 +1,4 @@
-"""Uji migrasi schema v1 -> v4 tanpa kehilangan data."""
+"""Uji migrasi schema v1 -> v5 tanpa kehilangan data."""
 from __future__ import annotations
 
 import sqlite3
@@ -112,10 +112,11 @@ def main() -> None:
             }
             heading_columns = {row[1] for row in conn.execute("PRAGMA table_info(headings)")}
             subheading_columns = {row[1] for row in conn.execute("PRAGMA table_info(subheadings)")}
+            query_columns = {row[1] for row in conn.execute("PRAGMA table_info(query_logs)")}
             integrity = conn.execute("PRAGMA integrity_check").fetchone()[0]
             fk_errors = conn.execute("PRAGMA foreign_key_check").fetchall()
 
-        check(version == 4, "Schema v1 berhasil dimigrasikan menjadi versi 4.")
+        check(version == 5, "Schema v1 berhasil dimigrasikan menjadi versi 5.")
         check(all(value == 1 for value in counts.values()),
               "Data contoh dari kesembilan tabel v1 tetap terjaga setelah migrasi.")
         check({"aliases", "heading_embeddings", "subheading_embeddings", "alias_embeddings"}.issubset(new_tables),
@@ -125,9 +126,12 @@ def main() -> None:
               "Lima tabel Knowledge Gap berhasil ditambahkan pada database yang sama.")
         check("embedding_input_hash" in heading_columns and "embedding_input_hash" in subheading_columns,
               "Kolom hash input embedding ditambahkan pada master Heading/Subheading.")
+        check({"source_type", "source_run_id", "source_case_id", "source_category",
+               "source_language", "retrieval_snapshot_json"}.issubset(query_columns),
+              "Query logs V5 menyimpan provenance dan retrieval snapshot untuk semua query.")
         check(integrity == "ok" and not fk_errors,
               "Integritas database dan Foreign Key tetap valid setelah migrasi.")
-        print("\nSEMUA PENGUJIAN MIGRASI V1 -> V4 LULUS.")
+        print("\nSEMUA PENGUJIAN MIGRASI V1 -> V5 LULUS.")
         print("Database utama tidak digunakan.")
 
 
