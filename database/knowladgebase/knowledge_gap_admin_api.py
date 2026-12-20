@@ -1,0 +1,693 @@
+"""Admin API for query intelligence, knowledge gaps and reviewed PDF staging."""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import re
+import uuid
+from pathlib import Path
+from typing import Any
+
+from flask import Blueprint, current_app, jsonify, request
+from flask_login import current_user, login_required
+from werkzeug.utils import secure_filename
+
+from .knowledge_base_db import DB_PATH, connect, transaction, utc_now, write_audit_log
+from .knowledge_base_repository import AuditActor
+from .knowledge_gap_service import ACTIVE_STATUSES
+from .single_master_service import SingleMasterDocumentService
+
+logger = logging.getLogger(__name__)
+
+knowledge_gap_bp = Blueprint(
+    "knowledge_gap_admin",
+    __name__,
+    url_prefix="/admin/api/knowledge-gaps",
+)
+
+CANDIDATE_STATUSES = {
+    "NEW", "REVIEWING", "READY_TO_UPDATE", "UPDATED_PENDING_VALIDATION",
+    "RESOLVED", "OUT_OF_SCOPE", "DUPLICATE", "REJECTED",
+}
+GAP_TYPES = {
+    "KNOWLEDGE_GAP", "RETRIEVAL_GAP", "CHUNK_INTEGRITY_ISSUE",
+    "EVIDENCE_ANALYSIS_ISSUE", "DOMAIN_REVIEW",
+}
+STAGING_STATUSES = {"PENDING_REVIEW", "APPLIED", "REJECTED", "FAILED"}
+MAX_PDF_BYTES = 50 * 1024 * 1024
+
+
+def _actor() -> AuditActor:
+    return AuditActor(
+        name=(getattr(current_user, "email", None) or "Admin").strip(),
+        actor_type="ADMIN",
+        actor_id=getattr(current_user, "id", None),
+    )
+
+
+def _error(message: str, status: int = 400):
+    return jsonify({"success": False, "message": message}), status
+
+
+def _safe_int(value: Any, default: int, minimum: int, maximum: int) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(minimum, min(maximum, number))
+
+
+def _parse_json(value: str | None, fallback: Any):
+    try:
+        result = json.loads(value or "")
+        return result
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return fallback
+
+
+def _staging_dir() -> Path:
+    # Keep PDF staging under the same Knowledge Base data directory.
+    path = Path(DB_PATH).expanduser().resolve().parent / "staging"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _is_within(path: Path, parent: Path) -> bool:
+    try:
+        path.resolve().relative_to(parent.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+@knowledge_gap_bp.get("/summary")
+@login_required
+def summary():
+    conn = connect(DB_PATH)
+    try:
+        counts = {
+            "total_queries": conn.execute("SELECT COUNT(*) FROM query_logs").fetchone()[0],
+            "today_queries": conn.execute(
+                "SELECT COUNT(*) FROM query_logs WHERE date(created_at)=date('now')"
+            ).fetchone()[0],
+            "total_candidates": conn.execute(
+                "SELECT COUNT(*) FROM knowledge_gap_candidates"
+            ).fetchone()[0],
+            "open_candidates": conn.execute(
+                """SELECT COUNT(*) FROM knowledge_gap_candidates
+                   WHERE status IN ('NEW','REVIEWING','READY_TO_UPDATE','UPDATED_PENDING_VALIDATION')"""
+            ).fetchone()[0],
+            "knowledge_gaps": conn.execute(
+                """SELECT COUNT(*) FROM knowledge_gap_candidates
+                   WHERE gap_type='KNOWLEDGE_GAP' AND status NOT IN ('RESOLVED','REJECTED','DUPLICATE','OUT_OF_SCOPE')"""
+            ).fetchone()[0],
+            "retrieval_gaps": conn.execute(
+                """SELECT COUNT(*) FROM knowledge_gap_candidates
+                   WHERE gap_type='RETRIEVAL_GAP' AND status NOT IN ('RESOLVED','REJECTED','DUPLICATE','OUT_OF_SCOPE')"""
+            ).fetchone()[0],
+            "domain_reviews": conn.execute(
+                """SELECT COUNT(*) FROM knowledge_gap_candidates
+                   WHERE gap_type='DOMAIN_REVIEW' AND status NOT IN ('RESOLVED','REJECTED','DUPLICATE','OUT_OF_SCOPE')"""
+            ).fetchone()[0],
+            "pending_uploads": conn.execute(
+                "SELECT COUNT(*) FROM document_upload_staging WHERE status='PENDING_REVIEW'"
+            ).fetchone()[0],
+        }
+        domains = {
+            row["domain_status"]: row["total"]
+            for row in conn.execute(
+                "SELECT domain_status, COUNT(*) AS total FROM query_logs GROUP BY domain_status"
+            ).fetchall()
+        }
+        evidence = {
+            row["evidence_status"]: row["total"]
+            for row in conn.execute(
+                "SELECT evidence_status, COUNT(*) AS total FROM query_logs GROUP BY evidence_status"
+            ).fetchall()
+        }
+        return jsonify({
+            "success": True,
+            "database": str(DB_PATH),
+            "counts": counts,
+            "domain_distribution": domains,
+            "evidence_distribution": evidence,
+        })
+    except Exception:
+        logger.exception("Gagal memuat Knowledge Gap summary.")
+        return _error("Gagal memuat ringkasan Knowledge Gap.", 500)
+    finally:
+        conn.close()
+
+
+@knowledge_gap_bp.get("/candidates")
+@login_required
+def candidates():
+    limit = _safe_int(request.args.get("limit"), 25, 1, 100)
+    offset = _safe_int(request.args.get("offset"), 0, 0, 1_000_000)
+    status_filter = request.args.get("status", "").strip().upper()
+    type_filter = request.args.get("type", "").strip().upper()
+    query_text = request.args.get("q", "").strip()
+
+    if status_filter and status_filter not in CANDIDATE_STATUSES:
+        return _error("Filter status kandidat tidak dikenal.")
+    if type_filter and type_filter not in GAP_TYPES:
+        return _error("Filter jenis gap tidak dikenal.")
+
+    clauses: list[str] = []
+    params: list[Any] = []
+    if status_filter:
+        clauses.append("g.status=?")
+        params.append(status_filter)
+    if type_filter:
+        clauses.append("g.gap_type=?")
+        params.append(type_filter)
+    if query_text:
+        clauses.append("(g.canonical_question LIKE ? OR g.topic_hint LIKE ?)")
+        params.extend([f"%{query_text}%", f"%{query_text}%"])
+    where_sql = " WHERE " + " AND ".join(clauses) if clauses else ""
+
+    conn = connect(DB_PATH)
+    try:
+        total = conn.execute(
+            "SELECT COUNT(*) FROM knowledge_gap_candidates g" + where_sql, params
+        ).fetchone()[0]
+        rows = conn.execute(
+            """SELECT g.*,
+                      (SELECT COUNT(*) FROM query_logs q WHERE q.candidate_id=g.gap_id) AS query_log_count,
+                      (SELECT COUNT(*) FROM document_upload_staging s WHERE s.gap_id=g.gap_id) AS staged_document_count
+               FROM knowledge_gap_candidates g""" + where_sql +
+            " ORDER BY CASE g.status WHEN 'NEW' THEN 0 WHEN 'REVIEWING' THEN 1 "
+            "WHEN 'READY_TO_UPDATE' THEN 2 WHEN 'UPDATED_PENDING_VALIDATION' THEN 3 ELSE 4 END, "
+            "g.priority_score DESC, g.last_seen DESC LIMIT ? OFFSET ?",
+            params + [limit, offset],
+        ).fetchall()
+        return jsonify({
+            "success": True,
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "candidates": [dict(row) for row in rows],
+        })
+    except Exception:
+        logger.exception("Gagal mengambil kandidat Knowledge Gap.")
+        return _error("Gagal mengambil kandidat Knowledge Gap.", 500)
+    finally:
+        conn.close()
+
+
+@knowledge_gap_bp.get("/candidates/<gap_id>")
+@login_required
+def candidate_detail(gap_id: str):
+    conn = connect(DB_PATH)
+    try:
+        row = conn.execute(
+            "SELECT * FROM knowledge_gap_candidates WHERE gap_id=?", (gap_id,)
+        ).fetchone()
+        if row is None:
+            return _error("Kandidat Knowledge Gap tidak ditemukan.", 404)
+
+        queries = conn.execute(
+            """SELECT query_log_id, question_text, effective_question, domain_status,
+                      evidence_status, retrieval_status, query_scope, response_mode,
+                      response_found, selected_headings_json, supported_aspects_json,
+                      unsupported_aspects_json, diagnostics_json, created_at
+               FROM query_logs WHERE candidate_id=?
+               ORDER BY created_at DESC LIMIT 50""",
+            (gap_id,),
+        ).fetchall()
+        evidence_rows = conn.execute(
+            """SELECT evidence_id, query_log_id, snapshot_json, created_at
+               FROM knowledge_gap_evidence WHERE gap_id=?
+               ORDER BY created_at DESC LIMIT 50""",
+            (gap_id,),
+        ).fetchall()
+        reviews = conn.execute(
+            """SELECT review_id, admin_name, action, old_status, new_status,
+                      notes, created_at
+               FROM knowledge_gap_reviews WHERE gap_id=?
+               ORDER BY created_at DESC LIMIT 30""",
+            (gap_id,),
+        ).fetchall()
+        staged = conn.execute(
+            """SELECT staging_id, original_filename, file_sha256, file_size_bytes,
+                      status, uploaded_by_name, reviewed_by_name, review_note,
+                      ingestion_batch_id, created_at, updated_at
+               FROM document_upload_staging WHERE gap_id=?
+               ORDER BY created_at DESC""",
+            (gap_id,),
+        ).fetchall()
+
+        query_items = []
+        for item in queries:
+            data = dict(item)
+            for key, fallback in (
+                ("selected_headings_json", []),
+                ("supported_aspects_json", []),
+                ("unsupported_aspects_json", []),
+                ("diagnostics_json", {}),
+            ):
+                parsed = _parse_json(data.pop(key), fallback)
+                data[key.removesuffix("_json")] = parsed
+            query_items.append(data)
+
+        evidence_items = []
+        for item in evidence_rows:
+            data = dict(item)
+            data["snapshot"] = _parse_json(data.pop("snapshot_json"), {})
+            evidence_items.append(data)
+
+        return jsonify({
+            "success": True,
+            "candidate": dict(row),
+            "queries": query_items,
+            "evidence": evidence_items,
+            "reviews": [dict(item) for item in reviews],
+            "staged_documents": [dict(item) for item in staged],
+        })
+    except Exception:
+        logger.exception("Gagal membaca detail kandidat %s.", gap_id)
+        return _error("Gagal membaca detail kandidat.", 500)
+    finally:
+        conn.close()
+
+
+@knowledge_gap_bp.post("/candidates/<gap_id>/review")
+@login_required
+def review_candidate(gap_id: str):
+    payload = request.get_json(silent=True) or {}
+    status = str(payload.get("status") or "").strip().upper()
+    gap_type = str(payload.get("gap_type") or "").strip().upper()
+    notes = str(payload.get("notes") or "").strip()
+    resolution_type = str(payload.get("resolution_type") or "").strip().upper() or None
+    assigned = bool(payload.get("assign_to_me", False))
+    if status and status not in CANDIDATE_STATUSES:
+        return _error("Status review tidak valid.")
+    if gap_type and gap_type not in GAP_TYPES:
+        return _error("Jenis gap tidak valid.")
+    if status == "RESOLVED" and not resolution_type:
+        return _error("Jenis penyelesaian wajib diisi sebelum kandidat ditandai selesai.")
+    if len(notes) > 5000:
+        return _error("Catatan review maksimal 5.000 karakter.")
+
+    actor = _actor()
+    conn = connect(DB_PATH)
+    try:
+        with transaction(conn):
+            current = conn.execute(
+                "SELECT * FROM knowledge_gap_candidates WHERE gap_id=?", (gap_id,)
+            ).fetchone()
+            if current is None:
+                return _error("Kandidat Knowledge Gap tidak ditemukan.", 404)
+            old_status = current["status"]
+            new_status = status or old_status
+            new_type = gap_type or current["gap_type"]
+            now = utc_now()
+            assigned_id = str(actor.actor_id) if assigned and actor.actor_id is not None else current["assigned_to_id"]
+            assigned_name = actor.name if assigned else current["assigned_to_name"]
+            conn.execute(
+                """UPDATE knowledge_gap_candidates
+                   SET status=?, gap_type=?, review_notes=?,
+                       resolution_type=COALESCE(?, resolution_type),
+                       resolved_at=CASE WHEN ?='RESOLVED' THEN ? ELSE resolved_at END,
+                       assigned_to_id=?, assigned_to_name=?, updated_at=?
+                   WHERE gap_id=?""",
+                (
+                    new_status, new_type, notes or current["review_notes"],
+                    resolution_type, new_status, now,
+                    assigned_id, assigned_name, now, gap_id,
+                ),
+            )
+            conn.execute(
+                """INSERT INTO knowledge_gap_reviews (
+                    gap_id, admin_id, admin_name, action, old_status,
+                    new_status, notes, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    gap_id, str(actor.actor_id) if actor.actor_id is not None else None,
+                    actor.name, "REVIEW", old_status, new_status, notes or None, now,
+                ),
+            )
+            updated = conn.execute(
+                "SELECT * FROM knowledge_gap_candidates WHERE gap_id=?", (gap_id,)
+            ).fetchone()
+            write_audit_log(
+                conn,
+                actor_id=actor.actor_id, actor_name=actor.name, actor_type="ADMIN",
+                action="UPDATE", entity_type="knowledge_gap_candidates",
+                entity_id=gap_id, changed_fields=["status", "gap_type", "review_notes", "resolution_type"],
+                old_values={
+                    "status": old_status, "gap_type": current["gap_type"],
+                    "review_notes": current["review_notes"],
+                    "resolution_type": current["resolution_type"],
+                },
+                new_values={
+                    "status": new_status, "gap_type": new_type,
+                    "review_notes": updated["review_notes"],
+                    "resolution_type": updated["resolution_type"],
+                },
+                description=f"Admin meninjau kandidat Knowledge Gap {gap_id}: {old_status} -> {new_status}.",
+            )
+        return jsonify({"success": True, "candidate": dict(updated)})
+    except Exception:
+        logger.exception("Gagal menyimpan review kandidat %s.", gap_id)
+        return _error("Gagal menyimpan hasil review kandidat.", 500)
+    finally:
+        conn.close()
+
+
+@knowledge_gap_bp.get("/staged-documents")
+@login_required
+def staged_documents():
+    status_filter = request.args.get("status", "").strip().upper()
+    gap_id = request.args.get("gap_id", "").strip()
+    if status_filter and status_filter not in STAGING_STATUSES:
+        return _error("Filter status dokumen staging tidak dikenal.")
+    clauses: list[str] = []
+    params: list[Any] = []
+    if status_filter:
+        clauses.append("s.status=?")
+        params.append(status_filter)
+    if gap_id:
+        clauses.append("s.gap_id=?")
+        params.append(gap_id)
+    where_sql = " WHERE " + " AND ".join(clauses) if clauses else ""
+    conn = connect(DB_PATH)
+    try:
+        rows = conn.execute(
+            """SELECT s.staging_id, s.gap_id, s.original_filename, s.file_sha256,
+                      s.file_size_bytes, s.status, s.uploaded_by_name,
+                      s.reviewed_by_name, s.review_note, s.ingestion_batch_id,
+                      s.created_at, s.updated_at, g.canonical_question
+               FROM document_upload_staging s
+               LEFT JOIN knowledge_gap_candidates g ON g.gap_id=s.gap_id""" +
+            where_sql + " ORDER BY s.created_at DESC LIMIT 200",
+            params,
+        ).fetchall()
+        return jsonify({"success": True, "documents": [dict(row) for row in rows]})
+    except Exception:
+        logger.exception("Gagal memuat dokumen staging.")
+        return _error("Gagal memuat daftar dokumen staging.", 500)
+    finally:
+        conn.close()
+
+
+@knowledge_gap_bp.post("/staged-documents")
+@login_required
+def upload_staged_document():
+    upload = request.files.get("document")
+    if upload is None or not upload.filename:
+        return _error("Pilih satu file PDF terlebih dahulu.")
+    filename = secure_filename(upload.filename)
+    if not filename or Path(filename).suffix.casefold() != ".pdf":
+        return _error("Dokumen sumber harus berformat PDF.")
+
+    gap_id = request.form.get("gap_id", "").strip() or None
+    if gap_id:
+        conn = connect(DB_PATH)
+        try:
+            exists = conn.execute(
+                "SELECT 1 FROM knowledge_gap_candidates WHERE gap_id=?", (gap_id,)
+            ).fetchone()
+            if exists is None:
+                return _error("Kandidat Knowledge Gap yang dipilih tidak ditemukan.", 404)
+        finally:
+            conn.close()
+
+    staging_id = f"STAGE-{uuid.uuid4().hex}"
+    target_dir = _staging_dir()
+    target_path = target_dir / f"{staging_id}_{filename}"
+    try:
+        upload.save(target_path)
+        size = target_path.stat().st_size
+        if size <= 0:
+            target_path.unlink(missing_ok=True)
+            return _error("File PDF kosong.")
+        if size > MAX_PDF_BYTES:
+            target_path.unlink(missing_ok=True)
+            return _error("Ukuran PDF maksimal 50 MB.", 413)
+        with target_path.open("rb") as handle:
+            signature = handle.read(5)
+        if signature != b"%PDF-":
+            target_path.unlink(missing_ok=True)
+            return _error("Isi file tidak memiliki signature PDF yang valid.")
+        digest = hashlib.sha256(target_path.read_bytes()).hexdigest()
+        actor = _actor()
+        now = utc_now()
+        conn = connect(DB_PATH)
+        try:
+            duplicate = conn.execute(
+                """SELECT staging_id, status FROM document_upload_staging
+                   WHERE file_sha256=? AND status='PENDING_REVIEW' LIMIT 1""",
+                (digest,),
+            ).fetchone()
+            if duplicate:
+                target_path.unlink(missing_ok=True)
+                return _error(
+                    f"PDF yang sama sudah menunggu review (ID {duplicate['staging_id']}).",
+                    409,
+                )
+            with transaction(conn):
+                conn.execute(
+                    """INSERT INTO document_upload_staging (
+                        staging_id, gap_id, original_filename, stored_filename,
+                        file_path, file_sha256, file_size_bytes, status,
+                        uploaded_by_id, uploaded_by_name, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING_REVIEW', ?, ?, ?, ?)""",
+                    (
+                        staging_id, gap_id, filename, target_path.name,
+                        str(target_path), digest, size,
+                        str(actor.actor_id) if actor.actor_id is not None else None,
+                        actor.name, now, now,
+                    ),
+                )
+                if gap_id:
+                    conn.execute(
+                        "UPDATE knowledge_gap_candidates SET status='REVIEWING', updated_at=? WHERE gap_id=? AND status='NEW'",
+                        (now, gap_id),
+                    )
+                write_audit_log(
+                    conn, actor_id=actor.actor_id, actor_name=actor.name,
+                    actor_type="ADMIN", action="UPLOAD",
+                    entity_type="document_upload_staging", entity_id=staging_id,
+                    changed_fields=["file_sha256", "file_size_bytes", "gap_id", "status"],
+                    old_values={},
+                    new_values={
+                        "file_sha256": digest, "file_size_bytes": size,
+                        "gap_id": gap_id, "status": "PENDING_REVIEW",
+                    },
+                    description=f"Admin mengunggah PDF '{filename}' ke antrean review staging.",
+                )
+        finally:
+            conn.close()
+        return jsonify({
+            "success": True,
+            "message": "PDF masuk antrean review. Dokumen belum mengubah Knowledge Base aktif.",
+            "staging_id": staging_id,
+            "status": "PENDING_REVIEW",
+            "file_sha256": digest,
+        }), 201
+    except Exception:
+        target_path.unlink(missing_ok=True)
+        logger.exception("Gagal menyimpan PDF staging.")
+        return _error("Gagal menyimpan PDF staging.", 500)
+
+
+@knowledge_gap_bp.post("/staged-documents/<staging_id>/apply")
+@login_required
+def apply_staged_document(staging_id: str):
+    conn = connect(DB_PATH)
+    try:
+        row = conn.execute(
+            "SELECT * FROM document_upload_staging WHERE staging_id=?", (staging_id,)
+        ).fetchone()
+        if row is None:
+            return _error("Dokumen staging tidak ditemukan.", 404)
+        snapshot = dict(row)
+    finally:
+        conn.close()
+
+    if snapshot["status"] != "PENDING_REVIEW":
+        return _error("Hanya PDF dengan status PENDING_REVIEW yang dapat diterapkan.", 409)
+
+    target_dir = _staging_dir()
+    source = Path(snapshot["file_path"]).expanduser().resolve()
+    if not _is_within(source, target_dir) or not source.is_file():
+        return _error("Lokasi file staging tidak valid atau file sudah tidak tersedia.", 409)
+    if source.stat().st_size != int(snapshot["file_size_bytes"]):
+        return _error("Ukuran file staging berubah. Penerapan dibatalkan.", 409)
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    if digest != snapshot["file_sha256"]:
+        return _error("Hash file staging tidak cocok. Penerapan dibatalkan.", 409)
+    with source.open("rb") as handle:
+        if handle.read(5) != b"%PDF-":
+            return _error("Signature file bukan PDF valid.", 409)
+
+    actor = _actor()
+    try:
+        # Reuse the existing single-master partial-update pipeline:
+        # no new documents row and unrelated Heading/Subheading pairs are preserved.
+        service = SingleMasterDocumentService(db_path=DB_PATH)
+        result = service.partial_update_pdf(source, actor=actor)
+        batch_id = result.get("batch_id")
+        now = utc_now()
+        conn = connect(DB_PATH)
+        try:
+            with transaction(conn):
+                current = conn.execute(
+                    "SELECT * FROM document_upload_staging WHERE staging_id=?",
+                    (staging_id,),
+                ).fetchone()
+                if current is None or current["status"] != "PENDING_REVIEW":
+                    raise RuntimeError("Status staging berubah saat ingestion berjalan.")
+                conn.execute(
+                    """UPDATE document_upload_staging
+                       SET status='APPLIED', reviewed_by_id=?, reviewed_by_name=?,
+                           review_note=?, ingestion_batch_id=?, updated_at=?
+                       WHERE staging_id=?""",
+                    (
+                        str(actor.actor_id) if actor.actor_id is not None else None,
+                        actor.name, "PDF disetujui dan diterapkan ke dokumen induk.",
+                        batch_id, now, staging_id,
+                    ),
+                )
+                if snapshot.get("gap_id"):
+                    gap = conn.execute(
+                        "SELECT * FROM knowledge_gap_candidates WHERE gap_id=?",
+                        (snapshot["gap_id"],),
+                    ).fetchone()
+                    if gap and gap["status"] not in {"RESOLVED", "REJECTED", "DUPLICATE", "OUT_OF_SCOPE"}:
+                        conn.execute(
+                            """UPDATE knowledge_gap_candidates
+                               SET status='UPDATED_PENDING_VALIDATION',
+                                   updated_at=?, review_notes=COALESCE(review_notes, ?)
+                               WHERE gap_id=?""",
+                            (now, "Sumber PDF sudah diterapkan; pertanyaan terkait perlu diuji ulang.", snapshot["gap_id"]),
+                        )
+                        conn.execute(
+                            """INSERT INTO knowledge_gap_reviews (
+                                gap_id, admin_id, admin_name, action, old_status,
+                                new_status, notes, created_at
+                            ) VALUES (?, ?, ?, 'APPLY_STAGED_PDF', ?, 'UPDATED_PENDING_VALIDATION', ?, ?)""",
+                            (
+                                snapshot["gap_id"],
+                                str(actor.actor_id) if actor.actor_id is not None else None,
+                                actor.name, gap["status"],
+                                f"PDF {snapshot['original_filename']} diterapkan melalui batch {batch_id}.",
+                                now,
+                            ),
+                        )
+                write_audit_log(
+                    conn, actor_id=actor.actor_id, actor_name=actor.name,
+                    actor_type="ADMIN", action="PROCESS",
+                    entity_type="document_upload_staging", entity_id=staging_id,
+                    batch_id=batch_id,
+                    changed_fields=["status", "reviewed_by_name", "ingestion_batch_id"],
+                    old_values={"status": "PENDING_REVIEW"},
+                    new_values={"status": "APPLIED", "ingestion_batch_id": batch_id},
+                    description=f"PDF staging '{snapshot['original_filename']}' diterapkan ke dokumen induk.",
+                )
+        finally:
+            conn.close()
+        return jsonify({
+            "success": True,
+            "message": (
+                "PDF berhasil diterapkan. Kandidat terkait tetap menunggu validasi "
+                "ulang dan belum otomatis ditandai selesai."
+            ),
+            "result": result,
+            "staging_id": staging_id,
+        })
+    except Exception as error:
+        logger.exception("Gagal menerapkan PDF staging %s.", staging_id)
+        try:
+            conn = connect(DB_PATH)
+            try:
+                with transaction(conn):
+                    conn.execute(
+                        """UPDATE document_upload_staging
+                           SET status='FAILED', reviewed_by_id=?, reviewed_by_name=?,
+                               review_note=?, updated_at=?
+                           WHERE staging_id=? AND status='PENDING_REVIEW'""",
+                        (
+                            str(actor.actor_id) if actor.actor_id is not None else None,
+                            actor.name, f"{type(error).__name__}: {error}"[:1000],
+                            utc_now(), staging_id,
+                        ),
+                    )
+            finally:
+                conn.close()
+        except Exception:
+            logger.exception("Gagal menyimpan status FAILED untuk staging %s.", staging_id)
+        return _error(
+            f"PDF gagal diterapkan. Data Knowledge Base sebelumnya dipertahankan. Detail: {error}",
+            409,
+        )
+
+
+@knowledge_gap_bp.post("/staged-documents/<staging_id>/reject")
+@login_required
+def reject_staged_document(staging_id: str):
+    payload = request.get_json(silent=True) or {}
+    reason = str(payload.get("reason") or "").strip()
+    if len(reason) > 2000:
+        return _error("Alasan penolakan maksimal 2.000 karakter.")
+    actor = _actor()
+    conn = connect(DB_PATH)
+    try:
+        with transaction(conn):
+            row = conn.execute(
+                "SELECT * FROM document_upload_staging WHERE staging_id=?",
+                (staging_id,),
+            ).fetchone()
+            if row is None:
+                return _error("Dokumen staging tidak ditemukan.", 404)
+            if row["status"] != "PENDING_REVIEW":
+                return _error("Hanya PDF yang menunggu review yang dapat ditolak.", 409)
+            now = utc_now()
+            conn.execute(
+                """UPDATE document_upload_staging
+                   SET status='REJECTED', reviewed_by_id=?, reviewed_by_name=?,
+                       review_note=?, updated_at=? WHERE staging_id=?""",
+                (
+                    str(actor.actor_id) if actor.actor_id is not None else None,
+                    actor.name, reason or "Ditolak oleh admin.", now, staging_id,
+                ),
+            )
+            if row["gap_id"]:
+                gap = conn.execute(
+                    "SELECT status FROM knowledge_gap_candidates WHERE gap_id=?",
+                    (row["gap_id"],),
+                ).fetchone()
+                if gap and gap["status"] == "REVIEWING":
+                    conn.execute(
+                        "UPDATE knowledge_gap_candidates SET status='NEW', updated_at=? WHERE gap_id=?",
+                        (now, row["gap_id"]),
+                    )
+                conn.execute(
+                    """INSERT INTO knowledge_gap_reviews (
+                        gap_id, admin_id, admin_name, action, old_status,
+                        new_status, notes, created_at
+                    ) VALUES (?, ?, ?, 'REJECT_STAGED_PDF', ?, ?, ?, ?)""",
+                    (
+                        row["gap_id"],
+                        str(actor.actor_id) if actor.actor_id is not None else None,
+                        actor.name, gap["status"] if gap else None,
+                        gap["status"] if gap else None, reason or "PDF ditolak.", now,
+                    ),
+                )
+            write_audit_log(
+                conn, actor_id=actor.actor_id, actor_name=actor.name,
+                actor_type="ADMIN", action="UPDATE",
+                entity_type="document_upload_staging", entity_id=staging_id,
+                changed_fields=["status", "review_note"],
+                old_values={"status": "PENDING_REVIEW"},
+                new_values={"status": "REJECTED", "review_note": reason},
+                description=f"Admin menolak PDF staging '{row['original_filename']}'.",
+            )
+        return jsonify({"success": True, "message": "PDF staging ditolak."})
+    except Exception:
+        logger.exception("Gagal menolak PDF staging %s.", staging_id)
+        return _error("Gagal menolak PDF staging.", 500)
+    finally:
+        conn.close()
