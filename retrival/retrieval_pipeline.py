@@ -512,43 +512,74 @@ class RetrievalPipeline:
             terminal_detail("Urutan kandidat", "Cosine similarity tertinggi ke terendah")
         timings["score_filtering"] = clock() - mark
 
-        # Domain uncertainty is not automatically called OUT_OF_DOMAIN.
-        # Keep semantic candidates for audit but withhold them from the LLM unless
-        # either the independent domain prototypes or threshold-qualified Heading
-        # evidence confirms immigration relevance.
+        # A borderline Domain Gate is not by itself a rejection. Allow a
+        # conservative evidence path only when the current query has a confirmed
+        # Heading (Heading/Alias + an independent detail channel) and chunks that
+        # pass the strict 0.70 cosine floor. Otherwise preserve the old closed gate.
         if plan.get("domain_status") == "UNCERTAIN":
-            resolved_scope = plan.get("query_scope")
-            plan = dict(plan)
-            plan["resolved_scope_before_domain_gate"] = resolved_scope
-            plan["query_scope"] = "domain_uncertain"
-            timings["domain_validation"] = timings.get("domain_detection", 0.0)
-            timings["retrieval_total"] = clock() - started
-            diagnostics = {
-                "query_scope": "domain_uncertain",
-                "domain_relevance": domain_result,
-                "domain_status_source": plan.get("domain_status_source"),
-                "best_probe_score": best_probe_score,
-                "min_chunk_score": chunk_threshold,
-                "probe_count": len(probe),
-                "semantic_search_executed": True,
-                "semantic_search_scope": resolved_scope,
-                "semantic_search_candidate_count": len(ranked_chunks),
-                "candidate_count": len(chunks),
-                "score_filtered_candidate_count": len(ranked_chunks),
-                "final_chunk_count": 0,
-                "rejected_candidate_count": len(ranked_chunks),
-                "heading_ranking": plan.get("heading_ranking") or [],
-                "heading_validation": "NOT_CONFIRMED",
+            confirmed_entities = [
+                row for row in (plan.get("entities") or [])
+                if row.get("heading_confirmed")
+            ]
+            confirmed_ids = {
+                str(row.get("heading_id")) for row in confirmed_entities
+                if row.get("heading_id")
             }
-            uncertain = self._empty(
-                "domain_uncertain",
-                timings,
-                query_plan=plan,
-                candidate_diagnostics=diagnostics,
-            )
-            uncertain["raw_results"] = candidates
-            uncertain["retrieval_found"] = bool(ranked_chunks)
-            return uncertain
+            uncertain_evidence = [
+                item for item in ranked_chunks
+                if str(item.get("heading_id") or "") in confirmed_ids
+                and item.get("content")
+            ]
+            if uncertain_evidence:
+                plan = dict(plan)
+                plan["domain_uncertain_with_heading_evidence"] = True
+                plan["domain_status_source"] = "uncertain_domain_confirmed_heading_and_chunk"
+                plan["query_scope_before_uncertain_resolution"] = plan.get("query_scope")
+                # Keep only the confirmed Heading(s). The model can describe what
+                # the source actually says without claiming that the user's entire
+                # question has been resolved.
+                ranked_chunks = uncertain_evidence[: min(requested_top_k, 4)]
+                plan["query_scope"] = (
+                    "specific" if len(confirmed_entities) == 1 else "multi_entity"
+                )
+                plan["domain_status"] = "IN_DOMAIN_WITH_UNCERTAINTY"
+                terminal_note(
+                    "Domain Gate masih borderline, tetapi Heading terkonfirmasi dan bukti Chunk lolos threshold. Jawaban dibatasi pada temuan dokumen tersebut.",
+                    level="warning",
+                )
+            else:
+                resolved_scope = plan.get("query_scope")
+                plan = dict(plan)
+                plan["resolved_scope_before_domain_gate"] = resolved_scope
+                plan["query_scope"] = "domain_uncertain"
+                timings["domain_validation"] = timings.get("domain_detection", 0.0)
+                timings["retrieval_total"] = clock() - started
+                diagnostics = {
+                    "query_scope": "domain_uncertain",
+                    "domain_relevance": domain_result,
+                    "domain_status_source": plan.get("domain_status_source"),
+                    "best_probe_score": best_probe_score,
+                    "min_chunk_score": chunk_threshold,
+                    "probe_count": len(probe),
+                    "semantic_search_executed": True,
+                    "semantic_search_scope": resolved_scope,
+                    "semantic_search_candidate_count": len(ranked_chunks),
+                    "candidate_count": len(chunks),
+                    "score_filtered_candidate_count": len(ranked_chunks),
+                    "final_chunk_count": 0,
+                    "rejected_candidate_count": len(ranked_chunks),
+                    "heading_ranking": plan.get("heading_ranking") or [],
+                    "heading_validation": "NOT_CONFIRMED",
+                }
+                uncertain = self._empty(
+                    "domain_uncertain",
+                    timings,
+                    query_plan=plan,
+                    candidate_diagnostics=diagnostics,
+                )
+                uncertain["raw_results"] = candidates
+                uncertain["retrieval_found"] = bool(ranked_chunks)
+                return uncertain
 
         # 8. FAQ/informasi umum diturunkan bila layanan spesifik sudah terkonfirmasi.
         with terminal_stage(
