@@ -46,9 +46,12 @@ from werkzeug.security import check_password_hash
 import config
 from LLM.chatbot import ImmigrationChatbot
 from database.knowladgebase.admin_api import admin_kb_bp
+from database.knowladgebase.knowledge_gap_admin_api import knowledge_gap_bp
+from database.knowladgebase.knowledge_gap_service import KnowledgeGapService
 from database.knowladgebase.knowledge_base_db import (
     DB_PATH as KNOWLEDGE_DB_PATH,
     connect as connect_knowledge_db,
+    initialize_database as initialize_knowledge_database,
 )
 from models import (
     Admin, Conversation, Message, SearchHistory, SearchHistoryHeading, db,
@@ -153,6 +156,12 @@ def load_user(admin_id: str) -> Admin | None:
 
 # Register exactly once. API routes are protected by Flask-Login decorators.
 app.register_blueprint(admin_kb_bp)
+app.register_blueprint(knowledge_gap_bp)
+
+# The operational query log and Knowledge Gap tables live in the same
+# knowledge_base.sqlite3 file as documents, chunks and embeddings.
+# initialize_database() creates a consistent backup before a schema migration.
+initialize_knowledge_database()
 
 
 # ---------------------------------------------------------------------------
@@ -332,6 +341,37 @@ def collect_search_history_topics(result: dict[str, Any]) -> list[dict[str, Any]
         "selected": True,
         "retrieved": bool(chunks),
     }]
+
+
+def record_knowledge_query(
+    question: str,
+    result: dict[str, Any] | None,
+    *,
+    session_id: str | None,
+    answer: str | None = None,
+) -> None:
+    """Write query diagnostics to the Knowledge Base DB without blocking chat.
+
+    The app's existing conversation history remains untouched. Only sanitized
+    query diagnostics and compact retrieval evidence are copied into the KB DB.
+    """
+    try:
+        service = KnowledgeGapService(db_path=KNOWLEDGE_DB_PATH)
+        captured = service.record_query(
+            question,
+            result,
+            session_id=session_id,
+            answer=answer,
+        )
+        app.logger.info(
+            "Knowledge Gap query captured: domain=%s evidence=%s candidate=%s",
+            captured.get("domain_status"),
+            captured.get("evidence_status"),
+            captured.get("candidate_id") or "-",
+        )
+    except Exception:
+        # Observability must never turn a successful chatbot answer into an error.
+        app.logger.exception("Gagal mencatat pertanyaan ke Knowledge Base query_logs.")
 
 
 def collect_search_history_content(result: dict[str, Any]) -> str | None:
@@ -574,11 +614,28 @@ def chat():
             effective_question = question
 
         app.logger.info("chatbot.ask() berhasil.")
+        record_knowledge_query(
+            question,
+            result,
+            session_id=session_id,
+            answer=answer,
+        )
 
     except Exception:
         app.logger.exception("Gagal memproses pertanyaan chatbot.")
         # The original user question remains visible and its search is marked failed.
         db.session.rollback()
+        record_knowledge_query(
+            question,
+            {
+                "status": "chatbot_error",
+                "found": False,
+                "effective_question": question,
+                "retrieval": {},
+            },
+            session_id=session_id,
+            answer=None,
+        )
         try:
             search_history.status = "error"
             search_history.found = False
