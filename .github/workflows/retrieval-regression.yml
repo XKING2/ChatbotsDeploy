@@ -6,6 +6,7 @@ on:
       - fix/retrieval-k1-k2-k3-evidence-gate
       - fix/retrieval-threshold-070-uncertain-response
       - fix/ood-dynamic-single-language-response
+      - fix/partial-update-alias-display-order
   pull_request:
     branches:
       - main
@@ -51,5 +52,6 @@ jobs:
             LLM.test_uncertain_response_prompt \
             LLM.test_out_of_domain_response \
             database.knowladgebase.test_alias_display_order \
+            database.knowladgebase.test_partial_update_service \\
             database.knowladgebase.test_knowledge_gap_management
           python -m database.knowladgebase.test_knowledge_base_migration
