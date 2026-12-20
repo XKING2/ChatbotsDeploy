@@ -303,7 +303,7 @@ class SQLiteKnowledgeBaseIngestionService:
                 aliases = conn.execute(
                     """SELECT alias_id, alias_text FROM aliases
                        WHERE heading_id=? AND alias_scope='HEADING'
-                       ORDER BY alias_text COLLATE NOCASE""",
+                       ORDER BY display_order, alias_id""",
                     (db_hid,),
                 ).fetchall()
                 heading_aliases[logical_hid] = [r["alias_text"] for r in aliases]
@@ -516,7 +516,7 @@ class SQLiteKnowledgeBaseIngestionService:
                 "input_text": heading_input, "input_hash": _hash_text(heading_input),
             })
 
-            for alias in aliases:
+            for alias_order, alias in enumerate(aliases, start=1):
                 alias_id = heading_alias_ids.get(logical_hid, {}).get(
                     _normal(alias), _stable_id("ALS", "HEADING", db_hid, _normal(alias))
                 )
@@ -525,6 +525,7 @@ class SQLiteKnowledgeBaseIngestionService:
                     "alias_id": alias_id, "alias_scope": "HEADING",
                     "heading_id": db_hid, "subheading_id": None,
                     "alias_text": alias, "normalized_text": _normal(alias),
+                    "display_order": alias_order,
                 })
                 metadata_inputs.append({
                     "entity_type": "ALIAS", "entity_id": alias_id,
@@ -549,7 +550,7 @@ class SQLiteKnowledgeBaseIngestionService:
                     "input_text": sub_input, "input_hash": _hash_text(sub_input),
                 })
 
-                for alias in subheading_aliases.get(sub_key, []):
+                for alias_order, alias in enumerate(subheading_aliases.get(sub_key, []), start=1):
                     alias_id = subheading_alias_ids.get(sub_key, {}).get(
                         _normal(alias), _stable_id("ALS", "SUBHEADING", db_sid, _normal(alias))
                     )
@@ -1195,20 +1196,21 @@ class SQLiteKnowledgeBaseIngestionService:
                 conn.execute(
                     """INSERT INTO aliases (
                         alias_id, alias_scope, heading_id, subheading_id, alias_text,
-                        normalized_text, embedding_input_hash, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)""",
+                        normalized_text, display_order, embedding_input_hash, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)""",
                     (
                         alias["alias_id"], alias["alias_scope"], alias["heading_id"],
-                        alias["subheading_id"], alias["alias_text"], alias["normalized_text"], now, now,
+                        alias["subheading_id"], alias["alias_text"], alias["normalized_text"],
+                        alias["display_order"], now, now,
                     ),
                 )
                 write_audit_log(
                     conn, actor_id=actor.actor_id, actor_name=actor.name,
                     actor_type=actor.actor_type, action="CREATE", entity_type="aliases",
                     entity_id=alias["alias_id"], document_id=document_id, batch_id=batch_id,
-                    changed_fields=["alias_scope", "heading_id", "subheading_id", "alias_text", "normalized_text"],
+                    changed_fields=["alias_scope", "heading_id", "subheading_id", "alias_text", "normalized_text", "display_order"],
                     old_values={}, new_values={k: alias[k] for k in (
-                        "alias_scope", "heading_id", "subheading_id", "alias_text", "normalized_text"
+                        "alias_scope", "heading_id", "subheading_id", "alias_text", "normalized_text", "display_order"
                     )},
                     description=f"Menyimpan alias '{alias['alias_text']}' untuk {alias['alias_scope']}.",
                 )
