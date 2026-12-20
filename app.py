@@ -477,7 +477,7 @@ def _search_history_row(message: Message, conversation: Conversation, record: Se
 @app.errorhandler(413)
 def file_too_large(_error):
     """Return JSON for API uploads and a flash message for the legacy form."""
-    if request.path.startswith("/admin/api/knowledge-base/"):
+    if request.path.startswith(("/admin/api/knowledge-base/", "/admin/api/knowledge-gaps/")):
         return jsonify({
             "success": False,
             "message": "Ukuran file terlalu besar. Maksimal 50 MB.",
