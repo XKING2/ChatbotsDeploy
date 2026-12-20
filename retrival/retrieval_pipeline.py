@@ -136,7 +136,9 @@ class RetrievalPipeline:
             "selected_headings": list(dict.fromkeys(e.get("heading") for e in entities if e.get("heading"))),
             "heading_catalog_count": catalog.get("heading_count", 0) if catalog else 0,
             "required_facets": plan.get("facet_names") or [],
-            "domain_relevant": plan.get("domain_status") == "IN_DOMAIN",
+            "domain_relevant": plan.get("domain_status") in {"IN_DOMAIN", "IN_DOMAIN_WITH_UNCERTAINTY"},
+            "domain_uncertain_with_heading_evidence": bool(plan.get("domain_uncertain_with_heading_evidence")),
+            "uncertain_intent": bool(plan.get("uncertain_intent")),
             "is_followup": False,
         }
 
