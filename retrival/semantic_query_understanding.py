@@ -169,16 +169,16 @@ class SemanticQueryUnderstanding:
         # Absolute score thresholds are applied before rank fusion. A rank of #1
         # must not make a weak semantic match look like positive evidence.
         if entity_min_similarity is None:
-            entity_min_similarity = os.getenv("RETRIEVAL_MIN_HEADING_SCORE", "0.55")
+            entity_min_similarity = os.getenv("RETRIEVAL_MIN_HEADING_SCORE", "0.70")
         if facet_min_similarity is None:
-            facet_min_similarity = os.getenv("RETRIEVAL_MIN_SUBHEADING_SCORE", "0.55")
+            facet_min_similarity = os.getenv("RETRIEVAL_MIN_SUBHEADING_SCORE", "0.70")
         self.entity_min_similarity = float(entity_min_similarity)
         self.alias_min_similarity = float(
             os.getenv("RETRIEVAL_MIN_ALIAS_SCORE", str(self.entity_min_similarity))
         )
         self.facet_min_similarity = float(facet_min_similarity)
         if chunk_min_similarity is None:
-            chunk_min_similarity = os.getenv("RETRIEVAL_MIN_CHUNK_SCORE", "0.55")
+            chunk_min_similarity = os.getenv("RETRIEVAL_MIN_CHUNK_SCORE", "0.70")
         self.chunk_min_similarity = float(chunk_min_similarity)
         for name, value in (
             ("RETRIEVAL_MIN_HEADING_SCORE", self.entity_min_similarity),
