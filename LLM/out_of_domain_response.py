@@ -115,7 +115,8 @@ def _strip_question_prefix(question: str, language: str) -> str:
     """Remove common question/opening words while retaining the requested topic."""
     patterns = {
         "id": (
-            r"^(?:tolong\s+)?(?:bisa(?:kah)?\s+)?(?:minta\s+)?",
+            r"^(?:mohon\s+)?(?:tolong\s+)?(?:bantu(?:kan)?\s+(?:saya\s+)?)?",
+            r"^(?:bisa(?:kah)?\s+)?(?:saya\s+)?(?:minta\s+)?",
             r"^(?:bagaimana|gimana|gmn)\s+(?:cara\s+)?",
             r"^cara\s+",
             r"^(?:apa\s+itu|apakah|apa|kenapa|mengapa|berapa|dimana|di\s+mana)\s+",
@@ -140,9 +141,19 @@ def _strip_question_prefix(question: str, language: str) -> str:
     }
 
     topic = question
-    for pattern in patterns.get(language, ()):
-        topic = re.sub(pattern, "", topic, count=1, flags=re.IGNORECASE).strip()
-        if topic != question:
+    # Remove layered openings such as "Tolong, bagaimana cara ..." without
+    # accidentally dropping the actual topic from the user's question.
+    while True:
+        changed = False
+        for pattern in patterns.get(language, ()):
+            updated = re.sub(
+                pattern, "", topic, count=1, flags=re.IGNORECASE
+            ).strip()
+            if updated != topic:
+                topic = updated
+                changed = True
+                break
+        if not changed:
             break
 
     if language == "ja":
