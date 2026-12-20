@@ -62,9 +62,9 @@ SHOW_SEMANTIC_SCORE_IN_ANSWER = False
 # Retrieval sudah memfilter dan mengurutkan chunk berdasarkan cosine score.
 # Prompt hanya memakai sejumlah chunk teratas. 0 = tanpa batas.
 try:
-    LLM_MAX_CONTEXT_CHUNKS = int(os.getenv("LLM_MAX_CONTEXT_CHUNKS", "8"))
+    LLM_MAX_CONTEXT_CHUNKS = int(os.getenv("LLM_MAX_CONTEXT_CHUNKS", "4"))
 except ValueError:
-    LLM_MAX_CONTEXT_CHUNKS = 8
+    LLM_MAX_CONTEXT_CHUNKS = 4
 
 
 def _limit_llm_chunks(retrieval_result, limit):
@@ -200,7 +200,17 @@ class ImmigrationChatbot:
         prompt = None
         evidence_question_used = effective_question
 
-        if not found:
+        if not found and retrieval_status == "domain_uncertain":
+            # This is a deliberate abstention: no confirmed Heading + evidence
+            # pair passed the threshold. Do not use the rejected candidate pool.
+            terminal_note(
+                "Domain belum dapat dipastikan dan tidak ada Heading terkonfirmasi dengan Chunk yang lolos threshold. LLM tidak dipanggil.",
+                level="warning",
+            )
+            terminal_detail("Status pemanggilan LLM", "Dilewati - bukti heading tidak cukup")
+            answer = NOT_FOUND_MESSAGE
+            context = "Belum ada heading terkonfirmasi dengan bukti chunk yang memenuhi ambang retrieval."
+        elif not found:
             terminal_note(
                 "Tahap pembuatan jawaban dengan LLM dilewati karena retrieval belum menghasilkan bukti yang dapat dipakai.",
                 level="warning",
@@ -211,8 +221,6 @@ class ImmigrationChatbot:
             elif retrieval_status == "out_of_domain":
                 answer = OUT_OF_DOMAIN_MESSAGE
             else:
-                # Pertanyaan masih dapat berada dalam domain imigrasi, tetapi
-                # informasi spesifiknya memang tidak ditemukan di knowledge base.
                 answer = NOT_FOUND_MESSAGE
             context = "Tidak ada informasi relevan yang lolos validasi retrieval."
         else:
