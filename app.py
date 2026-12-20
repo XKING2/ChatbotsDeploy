@@ -47,6 +47,7 @@ import config
 from LLM.chatbot import ImmigrationChatbot
 from database.knowladgebase.admin_api import admin_kb_bp
 from database.knowladgebase.knowledge_gap_admin_api import knowledge_gap_bp
+from database.knowladgebase.question_management_admin_api import question_management_bp
 from database.knowladgebase.knowledge_gap_service import KnowledgeGapService
 from database.knowladgebase.knowledge_base_db import (
     DB_PATH as KNOWLEDGE_DB_PATH,
@@ -157,6 +158,7 @@ def load_user(admin_id: str) -> Admin | None:
 # Register exactly once. API routes are protected by Flask-Login decorators.
 app.register_blueprint(admin_kb_bp)
 app.register_blueprint(knowledge_gap_bp)
+app.register_blueprint(question_management_bp)
 
 # The operational query log and Knowledge Gap tables live in the same
 # knowledge_base.sqlite3 file as documents, chunks and embeddings.
