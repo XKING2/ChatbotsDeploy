@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from database.knowladgebase.knowledge_base_db import connect, initialize_database
@@ -53,7 +54,7 @@ class KnowledgeGapManagementTests(unittest.TestCase):
         )
 
     def test_schema_v4_created_in_one_database(self):
-        with connect(self.db_path) as conn:
+        with closing(connect(self.db_path)) as conn:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
             tables = {
                 row[0] for row in conn.execute(
