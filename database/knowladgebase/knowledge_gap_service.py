@@ -169,10 +169,15 @@ def _selected_headings(result: dict[str, Any], retrieval: dict[str, Any]) -> lis
     return output
 
 
-def _chunk_snapshots(retrieval: dict[str, Any], *, limit: int = 8) -> list[dict[str, Any]]:
+def _chunk_snapshots(
+    retrieval: dict[str, Any],
+    *,
+    limit: int = 8,
+    fallback_to_raw: bool = True,
+) -> list[dict[str, Any]]:
     """Keep compact retrieval evidence for admin review, not as generated facts."""
     candidates = retrieval.get("relevant_chunks") or []
-    if not candidates:
+    if not candidates and fallback_to_raw:
         candidates = retrieval.get("raw_results") or []
     snapshots: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -301,7 +306,15 @@ class KnowledgeGapService:
         supported = _sanitize_payload(verification.get("supported_aspects") or [])
         unsupported = _sanitize_payload(verification.get("unsupported_aspects") or [])
         headings = _selected_headings(result, retrieval)
-        chunk_snapshots = _chunk_snapshots(retrieval, limit=20)
+        # Keep the final selected chunks separate from unselected semantic candidates.
+        chunk_snapshots = _chunk_snapshots(
+            retrieval, limit=20, fallback_to_raw=False
+        )
+        raw_candidate_snapshots = _chunk_snapshots(
+            {"relevant_chunks": retrieval.get("raw_results") or []},
+            limit=20,
+            fallback_to_raw=False,
+        )
         source_metadata = source_metadata if isinstance(source_metadata, dict) else {}
         source_type = str(source_metadata.get("source_type") or "LIVE_CHAT").strip().upper()
         if source_type not in {"LIVE_CHAT", "HALLUCINATION_EVALUATION"}:
@@ -339,6 +352,7 @@ class KnowledgeGapService:
                 if isinstance(item, dict) and item.get("type") == "chunk"
             ]),
             "selected_chunks": chunk_snapshots,
+            "raw_candidate_chunks": raw_candidate_snapshots,
             "selected_headings": headings,
             "best_candidate": _sanitize_payload({
                 key: best_candidate.get(key)
