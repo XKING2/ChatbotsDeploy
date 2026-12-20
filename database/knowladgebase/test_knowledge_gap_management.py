@@ -127,7 +127,7 @@ class SimpleQuestionManagementTests(unittest.TestCase):
         self.assertEqual(row["reason_code"], "RELATED_CONTEXT_ONLY")
         self.assertEqual(row["status"], "PENDING")
         self.assertIn("lomba makan sate", row["question_text"])
-        self.assertIn("Jawaban contoh", row["answer_text"])
+        self.assertIn("Maaf, informasi belum tersedia.", row["answer_text"])
         self.assertEqual(snapshot["selected_chunks"][0]["heading"], "Visa on Arrival")
         self.assertEqual(legacy_candidates, 0)
 
