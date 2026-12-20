@@ -224,13 +224,22 @@ def _candidate_type(
         return None
     if evidence_status in {"PARTIAL", "RELATED_CONTEXT_ONLY", "NO_RELEVANT_CONTEXT"}:
         diagnostics = retrieval.get("candidate_diagnostics") or {}
-        raw_count = len(retrieval.get("raw_results") or [])
+        if not isinstance(diagnostics, dict):
+            diagnostics = {}
+        raw_chunk_count = len([
+            item for item in (retrieval.get("raw_results") or [])
+            if isinstance(item, dict)
+            and item.get("type") == "chunk"
+            and (item.get("content") or item.get("document"))
+        ])
         selected_count = len([
             item for item in (retrieval.get("relevant_chunks") or [])
-            if isinstance(item, dict) and item.get("type") != "heading_catalog"
+            if isinstance(item, dict)
+            and item.get("type") == "chunk"
+            and (item.get("content") or item.get("document"))
         ])
         if selected_count == 0 and (
-            raw_count > 0
+            raw_chunk_count > 0
             or int(diagnostics.get("semantic_search_candidate_count") or 0) > 0
             or int(diagnostics.get("score_filtered_candidate_count") or 0) > 0
         ):
