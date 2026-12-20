@@ -1,4 +1,4 @@
-"""Uji migrasi schema v1 -> v2 tanpa kehilangan data."""
+"""Uji migrasi schema v1 -> v4 tanpa kehilangan data."""
 from __future__ import annotations
 
 import sqlite3
@@ -115,16 +115,19 @@ def main() -> None:
             integrity = conn.execute("PRAGMA integrity_check").fetchone()[0]
             fk_errors = conn.execute("PRAGMA foreign_key_check").fetchall()
 
-        check(version == 2, "Schema v1 berhasil dimigrasikan menjadi versi 2.")
+        check(version == 4, "Schema v1 berhasil dimigrasikan menjadi versi 4.")
         check(all(value == 1 for value in counts.values()),
               "Data contoh dari kesembilan tabel v1 tetap terjaga setelah migrasi.")
         check({"aliases", "heading_embeddings", "subheading_embeddings", "alias_embeddings"}.issubset(new_tables),
               "Empat tabel baru Alias dan embedding metadata berhasil dibuat.")
+        check({"query_logs", "knowledge_gap_candidates", "knowledge_gap_evidence",
+               "knowledge_gap_reviews", "document_upload_staging"}.issubset(new_tables),
+              "Lima tabel Knowledge Gap berhasil ditambahkan pada database yang sama.")
         check("embedding_input_hash" in heading_columns and "embedding_input_hash" in subheading_columns,
               "Kolom hash input embedding ditambahkan pada master Heading/Subheading.")
         check(integrity == "ok" and not fk_errors,
               "Integritas database dan Foreign Key tetap valid setelah migrasi.")
-        print("\nSEMUA PENGUJIAN MIGRASI V1 -> V2 LULUS.")
+        print("\nSEMUA PENGUJIAN MIGRASI V1 -> V4 LULUS.")
         print("Database utama tidak digunakan.")
 
 

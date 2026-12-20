@@ -26,7 +26,7 @@ from typing import Any, Iterator
 from config import KNOWLEDGE_DB_PATH
 
 DB_PATH = Path(KNOWLEDGE_DB_PATH).expanduser()
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 SCHEMA_SQL = r"""
@@ -381,6 +381,155 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_aliases_subheading_display_order
 """
 
 
+
+MIGRATION_V4_SQL = r"""
+-- Versi 4: pencatatan pertanyaan operasional dan Knowledge Gap Management.
+-- Semua tabel tambahan berada di knowledge_base.sqlite3 yang sama.
+CREATE TABLE IF NOT EXISTS knowledge_gap_candidates (
+    gap_id                TEXT PRIMARY KEY,
+    canonical_question    TEXT NOT NULL,
+    normalized_question   TEXT NOT NULL,
+    gap_type              TEXT NOT NULL
+                          CHECK (gap_type IN (
+                              'KNOWLEDGE_GAP', 'RETRIEVAL_GAP',
+                              'CHUNK_INTEGRITY_ISSUE', 'EVIDENCE_ANALYSIS_ISSUE',
+                              'DOMAIN_REVIEW'
+                          )),
+    domain_status         TEXT NOT NULL
+                          CHECK (domain_status IN ('IN_DOMAIN', 'UNCERTAIN', 'OUT_OF_DOMAIN', 'UNKNOWN')),
+    evidence_status       TEXT NOT NULL
+                          CHECK (evidence_status IN (
+                              'SUFFICIENT', 'PARTIAL', 'RELATED_CONTEXT_ONLY',
+                              'NO_RELEVANT_CONTEXT', 'NOT_EVALUATED'
+                          )),
+    status                TEXT NOT NULL DEFAULT 'NEW'
+                          CHECK (status IN (
+                              'NEW', 'REVIEWING', 'READY_TO_UPDATE',
+                              'UPDATED_PENDING_VALIDATION', 'RESOLVED',
+                              'OUT_OF_SCOPE', 'DUPLICATE', 'REJECTED'
+                          )),
+    topic_hint            TEXT,
+    occurrence_count      INTEGER NOT NULL DEFAULT 1 CHECK (occurrence_count > 0),
+    priority_score        INTEGER NOT NULL DEFAULT 10 CHECK (priority_score BETWEEN 0 AND 100),
+    first_seen            TEXT NOT NULL,
+    last_seen             TEXT NOT NULL,
+    assigned_to_id        TEXT,
+    assigned_to_name      TEXT,
+    review_notes          TEXT,
+    resolution_type       TEXT,
+    resolved_at           TEXT,
+    created_at            TEXT NOT NULL,
+    updated_at            TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_knowledge_gap_status
+    ON knowledge_gap_candidates(status, last_seen DESC);
+CREATE INDEX IF NOT EXISTS idx_knowledge_gap_type
+    ON knowledge_gap_candidates(gap_type, status);
+CREATE INDEX IF NOT EXISTS idx_knowledge_gap_frequency
+    ON knowledge_gap_candidates(occurrence_count DESC, last_seen DESC);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_knowledge_gap_active_normalized
+    ON knowledge_gap_candidates(normalized_question)
+    WHERE status IN ('NEW', 'REVIEWING', 'READY_TO_UPDATE', 'UPDATED_PENDING_VALIDATION');
+
+CREATE TABLE IF NOT EXISTS query_logs (
+    query_log_id              TEXT PRIMARY KEY,
+    question_text             TEXT NOT NULL,
+    normalized_question       TEXT NOT NULL,
+    effective_question        TEXT,
+    session_hash              TEXT,
+    domain_status             TEXT NOT NULL DEFAULT 'UNKNOWN'
+                              CHECK (domain_status IN ('IN_DOMAIN', 'UNCERTAIN', 'OUT_OF_DOMAIN', 'UNKNOWN')),
+    domain_confidence         REAL,
+    evidence_status           TEXT NOT NULL DEFAULT 'NOT_EVALUATED'
+                              CHECK (evidence_status IN (
+                                  'SUFFICIENT', 'PARTIAL', 'RELATED_CONTEXT_ONLY',
+                                  'NO_RELEVANT_CONTEXT', 'NOT_EVALUATED'
+                              )),
+    retrieval_status          TEXT,
+    query_scope               TEXT,
+    response_mode             TEXT NOT NULL DEFAULT 'UNKNOWN',
+    response_found            INTEGER NOT NULL DEFAULT 0 CHECK (response_found IN (0, 1)),
+    candidate_id              TEXT,
+    selected_headings_json    TEXT NOT NULL DEFAULT '[]',
+    supported_aspects_json    TEXT NOT NULL DEFAULT '[]',
+    unsupported_aspects_json  TEXT NOT NULL DEFAULT '[]',
+    diagnostics_json          TEXT NOT NULL DEFAULT '{}',
+    created_at                TEXT NOT NULL,
+    FOREIGN KEY (candidate_id) REFERENCES knowledge_gap_candidates(gap_id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_query_logs_created
+    ON query_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_query_logs_domain
+    ON query_logs(domain_status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_query_logs_evidence
+    ON query_logs(evidence_status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_query_logs_candidate
+    ON query_logs(candidate_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_query_logs_normalized
+    ON query_logs(normalized_question);
+
+CREATE TABLE IF NOT EXISTS knowledge_gap_evidence (
+    evidence_id      TEXT PRIMARY KEY,
+    gap_id           TEXT NOT NULL,
+    query_log_id     TEXT NOT NULL,
+    snapshot_json    TEXT NOT NULL DEFAULT '{}',
+    created_at       TEXT NOT NULL,
+    FOREIGN KEY (gap_id) REFERENCES knowledge_gap_candidates(gap_id) ON DELETE CASCADE,
+    FOREIGN KEY (query_log_id) REFERENCES query_logs(query_log_id) ON DELETE CASCADE,
+    UNIQUE (gap_id, query_log_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_knowledge_gap_evidence_gap
+    ON knowledge_gap_evidence(gap_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS knowledge_gap_reviews (
+    review_id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    gap_id           TEXT NOT NULL,
+    admin_id         TEXT,
+    admin_name       TEXT NOT NULL,
+    action           TEXT NOT NULL,
+    old_status       TEXT,
+    new_status       TEXT,
+    notes            TEXT,
+    created_at       TEXT NOT NULL,
+    FOREIGN KEY (gap_id) REFERENCES knowledge_gap_candidates(gap_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_knowledge_gap_reviews_gap
+    ON knowledge_gap_reviews(gap_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS document_upload_staging (
+    staging_id           TEXT PRIMARY KEY,
+    gap_id               TEXT,
+    original_filename    TEXT NOT NULL,
+    stored_filename      TEXT NOT NULL,
+    file_path            TEXT NOT NULL,
+    file_sha256          TEXT NOT NULL,
+    file_size_bytes      INTEGER NOT NULL CHECK (file_size_bytes > 0),
+    status               TEXT NOT NULL DEFAULT 'PENDING_REVIEW'
+                         CHECK (status IN ('PENDING_REVIEW', 'APPLYING', 'APPLIED', 'REJECTED', 'FAILED')),
+    uploaded_by_id       TEXT,
+    uploaded_by_name     TEXT NOT NULL,
+    reviewed_by_id       TEXT,
+    reviewed_by_name     TEXT,
+    review_note          TEXT,
+    ingestion_batch_id   TEXT,
+    created_at           TEXT NOT NULL,
+    updated_at           TEXT NOT NULL,
+    FOREIGN KEY (gap_id) REFERENCES knowledge_gap_candidates(gap_id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_document_staging_status
+    ON document_upload_staging(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_document_staging_gap
+    ON document_upload_staging(gap_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_document_staging_hash
+    ON document_upload_staging(file_sha256);
+"""
+
 def migrate_database(conn: sqlite3.Connection) -> int:
     """Migrasikan database secara berurutan dan atomik hingga schema terkini."""
     version = int(conn.execute("PRAGMA user_version").fetchone()[0])
@@ -421,6 +570,19 @@ def migrate_database(conn: sqlite3.Connection) -> int:
                 conn.rollback()
             raise
         version = 3
+
+    if version == 3:
+        try:
+            conn.executescript(
+                "BEGIN IMMEDIATE;\n"
+                + MIGRATION_V4_SQL
+                + "\nPRAGMA user_version = 4;\nCOMMIT;"
+            )
+        except Exception:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
+        version = 4
 
     return version
 

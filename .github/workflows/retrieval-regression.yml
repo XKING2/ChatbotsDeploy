@@ -30,7 +30,8 @@ jobs:
 
       - name: Compile application modules
         run: |
-          python -m compileall -q database retrival LLM userquery util
+          python -m compileall -q app.py database retrival LLM userquery util
+          node --check static/js/knowledge-gaps.js
 
       - name: Run retrieval, evidence-gate and SQLite migration regression tests
         env:
@@ -43,4 +44,6 @@ jobs:
             retrival.test_semantic_retriever \
             LLM.test_evidence_verifier \
             LLM.test_chatbot_evidence_gate \
-            database.knowladgebase.test_alias_display_order
+            database.knowladgebase.test_alias_display_order \
+            database.knowladgebase.test_knowledge_gap_management
+          python -m database.knowladgebase.test_knowledge_base_migration

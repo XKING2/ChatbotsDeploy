@@ -25,6 +25,11 @@ EXPECTED_TABLES = {
     "alias_embeddings",
     "ingestion_batches",
     "audit_logs",
+    "query_logs",
+    "knowledge_gap_candidates",
+    "knowledge_gap_evidence",
+    "knowledge_gap_reviews",
+    "document_upload_staging",
 }
 EXPECTED_TRIGGERS = {
     "trg_audit_logs_no_update",
@@ -88,7 +93,7 @@ def main() -> int:
         and EXPECTED_TRIGGERS.issubset(triggers)
         and integrity == "ok"
         and len(fk_errors) == 0
-        and schema_version == 2
+        and schema_version == 4
     )
     print("\n" + "=" * 60)
     print("DATABASE STRUCTURE: " + ("PASSED" if passed else "NEEDS REVIEW"))

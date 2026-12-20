@@ -50,6 +50,10 @@
                 <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 5 5M8 10h6M8 13h4"/></svg>
                 <span>Histori Pencarian</span>
             </button>
+            <button type="button" class="admin-nav-link" data-view="knowledge-gaps">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16M4 12h10M4 19h7"/><circle cx="18" cy="16" r="3"/><path d="m20.2 18.2 1.8 1.8"/></svg>
+                <span>Analisis Knowledge Gap</span>
+            </button>
         </nav>
 
         <div class="admin-sidebar-bottom">
@@ -212,6 +216,95 @@
                 </section>
             </section>
 
+            <!-- KNOWLEDGE GAP MANAGEMENT -->
+            <section class="ak-view" data-view-panel="knowledge-gaps">
+                <div class="admin-page-heading">
+                    <div>
+                        <div class="admin-breadcrumb">Dashboard <span>/</span> Analisis Kebutuhan Informasi</div>
+                        <h1>Knowledge Gap Management</h1>
+                        <p>Pertanyaan yang belum terjawab direkam sebagai sinyal evaluasi. Admin dapat meninjau penyebabnya dan memperbarui sumber pengetahuan resmi.</p>
+                    </div>
+                    <div class="admin-heading-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 5h16M4 12h10M4 19h7"/><circle cx="18" cy="16" r="3"/><path d="m20.2 18.2 1.8 1.8"/></svg></div>
+                </div>
+
+                <div class="ak-db-banner kg-db-banner">
+                    <div class="ak-db-mark">KB</div>
+                    <div class="ak-db-copy"><strong>Terhubung ke Knowledge Base SQLite yang sama</strong><code id="kgDatabasePath">Memuat lokasi database…</code></div>
+                    <button type="button" class="ak-button ak-button-light" id="kgRefreshButton">Refresh</button>
+                </div>
+
+                <div class="ak-stats-grid kg-stats-grid" id="kgStats" aria-live="polite">
+                    <article class="ak-stat-card"><span class="ak-stat-label">Total pertanyaan</span><strong class="ak-stat-number">—</strong><span class="ak-stat-hint">Tercatat di query_logs</span></article>
+                    <article class="ak-stat-card"><span class="ak-stat-label">Kandidat terbuka</span><strong class="ak-stat-number">—</strong><span class="ak-stat-hint">Menunggu tindak lanjut</span></article>
+                    <article class="ak-stat-card"><span class="ak-stat-label">Knowledge gap</span><strong class="ak-stat-number">—</strong><span class="ak-stat-hint">Informasi sumber belum cukup</span></article>
+                    <article class="ak-stat-card"><span class="ak-stat-label">Retrieval gap</span><strong class="ak-stat-number">—</strong><span class="ak-stat-hint">Kemungkinan masalah pencarian</span></article>
+                    <article class="ak-stat-card"><span class="ak-stat-label">Domain belum pasti</span><strong class="ak-stat-number">—</strong><span class="ak-stat-hint">Perlu tinjauan cakupan</span></article>
+                    <article class="ak-stat-card"><span class="ak-stat-label">PDF menunggu review</span><strong class="ak-stat-number">—</strong><span class="ak-stat-hint">Belum mengubah KB aktif</span></article>
+                </div>
+
+                <div class="kg-explain-grid">
+                    <article class="kg-explain-card"><strong>Knowledge gap</strong><p>Pertanyaan jelas terkait imigrasi, tetapi isi dokumen belum mendukung jawaban yang diminta.</p></article>
+                    <article class="kg-explain-card"><strong>Retrieval gap</strong><p>Indikasi informasi mungkin ada, tetapi chunk yang tepat belum berhasil dipilih.</p></article>
+                    <article class="kg-explain-card"><strong>Domain review</strong><p>Topik belum dapat dipastikan termasuk layanan keimigrasian. Ini bukan otomatis kekurangan dokumen.</p></article>
+                </div>
+
+                <section class="admin-card ak-card kg-candidate-card">
+                    <div class="admin-card-header">
+                        <div class="admin-card-heading">
+                            <div class="admin-card-icon"><svg viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 5 5M8 10h6M8 13h4"/></svg></div>
+                            <div><h2>Kandidat kebutuhan informasi</h2><p>Pertanyaan serupa dihitung dalam satu kandidat agar admin tidak perlu meninjau satu per satu.</p></div>
+                        </div>
+                    </div>
+                    <div class="kg-filters">
+                        <label class="ak-field"><span>Status review</span><select id="kgStatusFilter"><option value="">Semua status</option><option>NEW</option><option>REVIEWING</option><option>READY_TO_UPDATE</option><option>UPDATED_PENDING_VALIDATION</option><option>RESOLVED</option><option>OUT_OF_SCOPE</option><option>DUPLICATE</option><option>REJECTED</option></select></label>
+                        <label class="ak-field"><span>Jenis masalah</span><select id="kgTypeFilter"><option value="">Semua jenis</option><option value="KNOWLEDGE_GAP">Knowledge gap</option><option value="RETRIEVAL_GAP">Retrieval gap</option><option value="CHUNK_INTEGRITY_ISSUE">Chunk integrity issue</option><option value="EVIDENCE_ANALYSIS_ISSUE">Evidence analysis issue</option><option value="DOMAIN_REVIEW">Domain review</option></select></label>
+                        <label class="ak-field kg-query-filter"><span>Cari pertanyaan / topik</span><input type="search" id="kgQueryFilter" placeholder="Contoh: masa berlaku ITAS"></label>
+                        <button type="button" class="ak-button ak-button-primary" id="kgApplyFilter">Terapkan</button>
+                    </div>
+                    <div class="ak-table-wrap">
+                        <table class="ak-table kg-candidate-table">
+                            <thead><tr><th>Pertanyaan yang mewakili</th><th>Jenis</th><th>Domain / Bukti</th><th>Frekuensi</th><th>Status</th><th>Terakhir muncul</th></tr></thead>
+                            <tbody id="kgCandidateRows"><tr><td colspan="6" class="ak-empty">Memuat kandidat…</td></tr></tbody>
+                        </table>
+                    </div>
+                    <div class="ak-pagination"><span id="kgPaginationInfo">—</span><div><button type="button" class="ak-button ak-button-light ak-button-small" id="kgPrevButton" disabled>Sebelumnya</button><button type="button" class="ak-button ak-button-light ak-button-small" id="kgNextButton" disabled>Berikutnya</button></div></div>
+                </section>
+
+                <section class="admin-card ak-card kg-detail-card">
+                    <div class="admin-card-header">
+                        <div class="admin-card-heading">
+                            <div class="admin-card-icon"><svg viewBox="0 0 24 24"><path d="M5 4h14v16H5zM8 8h8M8 12h8M8 16h5"/></svg></div>
+                            <div><h2>Detail kandidat dan bukti retrieval</h2><p>Pilih kandidat di tabel untuk melihat riwayat pertanyaan, chunk yang ditemukan, dan hasil pemeriksaan bukti.</p></div>
+                        </div>
+                    </div>
+                    <div id="kgCandidateDetail" class="kg-detail-body"><div class="ak-empty-state">Pilih kandidat Knowledge Gap untuk melihat detailnya.</div></div>
+                </section>
+
+                <section class="admin-card ak-card kg-upload-card">
+                    <div class="admin-card-header">
+                        <div class="admin-card-heading">
+                            <div class="admin-card-icon"><svg viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 15v5h16v-5"/></svg></div>
+                            <div><h2>Staging dokumen sumber resmi</h2><p>Unggah PDF sebagai bahan review. File belum masuk ke Knowledge Base aktif sampai admin menekan tombol terapkan.</p></div>
+                        </div>
+                    </div>
+                    <form id="kgStagingForm" class="kg-staging-form">
+                        <label class="ak-field"><span>Kaitkan dengan kandidat (opsional)</span><select id="kgStagingGapId" name="gap_id"><option value="">Pilih kandidat…</option></select></label>
+                        <label class="ak-field"><span>Dokumen PDF</span><input type="file" id="kgStagingFile" name="document" accept=".pdf,application/pdf" required></label>
+                        <div class="kg-staging-note">Hanya dokumen resmi/terverifikasi yang boleh diterapkan. Pertanyaan pengguna tidak diperlakukan sebagai sumber fakta.</div>
+                        <button type="submit" class="ak-button ak-button-primary" id="kgUploadButton">Masukkan ke antrean review</button>
+                    </form>
+                    <div class="kg-staged-heading"><div><strong>Antrean dokumen</strong><span>PDF yang menunggu persetujuan atau sudah diproses.</span></div><button type="button" class="ak-button ak-button-light ak-button-small" id="kgRefreshStaging">Refresh antrean</button></div>
+                    <div class="ak-table-wrap">
+                        <table class="ak-table kg-staged-table">
+                            <thead><tr><th>Nama PDF</th><th>Kandidat</th><th>Ukuran</th><th>Status</th><th>Pengunggah</th><th>Tindakan</th></tr></thead>
+                            <tbody id="kgStagedRows"><tr><td colspan="6" class="ak-empty">Memuat antrean dokumen…</td></tr></tbody>
+                        </table>
+                    </div>
+                </section>
+
+                <div class="ak-note ak-note-warning kg-final-note"><strong>Pengamanan perubahan knowledge base</strong><p>PDF yang disetujui diproses melalui mekanisme partial update dokumen induk yang sudah ada. Bagian yang tidak terkait tetap dipertahankan. Setelah berhasil diterapkan, kandidat berubah menjadi “menunggu validasi ulang”; admin perlu menjalankan kembali pertanyaan terkait sebelum menandainya selesai.</p></div>
+            </section>
+
             <!-- AUDIT LOG -->
             <section class="ak-view" data-view-panel="audit">
                 <section class="admin-card ak-card"><div class="admin-card-header"><div class="admin-card-heading"><div class="admin-card-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div><div><h2>Audit log</h2><p>Aktivitas terbaru admin dan sistem.</p></div></div><button type="button" class="ak-button ak-button-light" id="refreshAuditButton">Refresh</button></div>
@@ -237,6 +330,7 @@
 </div>
 
 <script src="{{ url_for('static', filename='js/admin-knowledge.js') }}" defer></script>
+<script src="{{ url_for('static', filename='js/knowledge-gaps.js') }}" defer></script>
 <script>
 (() => {
     const input = document.getElementById("document");
