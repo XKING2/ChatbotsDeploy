@@ -140,6 +140,81 @@ def summary():
         conn.close()
 
 
+@knowledge_gap_bp.get("/queries")
+@login_required
+def query_logs():
+    """Browse captured live/evaluation questions with their retrieval snapshots."""
+    limit = _safe_int(request.args.get("limit"), 25, 1, 100)
+    offset = _safe_int(request.args.get("offset"), 0, 0, 1_000_000)
+    source_type = request.args.get("source_type", "").strip().upper()
+    run_id = request.args.get("run_id", "").strip()
+    category = request.args.get("category", "").strip().upper()
+    query_text = request.args.get("q", "").strip()
+
+    if source_type and source_type not in {"LIVE_CHAT", "HALLUCINATION_EVALUATION"}:
+        return _error("Filter source_type tidak dikenal.")
+    if category and category not in {"K1", "K2", "K3"}:
+        return _error("Filter kategori tidak dikenal.")
+
+    clauses: list[str] = []
+    params: list[Any] = []
+    if source_type:
+        clauses.append("source_type=?")
+        params.append(source_type)
+    if run_id:
+        clauses.append("source_run_id=?")
+        params.append(run_id)
+    if category:
+        clauses.append("source_category=?")
+        params.append(category)
+    if query_text:
+        clauses.append("(question_text LIKE ? OR source_case_id LIKE ?)")
+        params.extend([f"%{query_text}%", f"%{query_text}%"])
+    where_sql = " WHERE " + " AND ".join(clauses) if clauses else ""
+
+    conn = connect(DB_PATH)
+    try:
+        total = conn.execute(
+            "SELECT COUNT(*) FROM query_logs" + where_sql, params
+        ).fetchone()[0]
+        rows = conn.execute(
+            """SELECT query_log_id, question_text, effective_question,
+                      domain_status, domain_confidence, evidence_status,
+                      retrieval_status, query_scope, response_mode, response_found,
+                      candidate_id, source_type, source_run_id, source_case_id,
+                      source_category, source_language, selected_headings_json,
+                      supported_aspects_json, unsupported_aspects_json,
+                      diagnostics_json, retrieval_snapshot_json, created_at
+               FROM query_logs""" + where_sql +
+            " ORDER BY created_at DESC LIMIT ? OFFSET ?",
+            params + [limit, offset],
+        ).fetchall()
+        items = []
+        for row in rows:
+            item = dict(row)
+            for key, fallback in (
+                ("selected_headings_json", []),
+                ("supported_aspects_json", []),
+                ("unsupported_aspects_json", []),
+                ("diagnostics_json", {}),
+                ("retrieval_snapshot_json", {}),
+            ):
+                item[key.removesuffix("_json")] = _parse_json(item.pop(key), fallback)
+            items.append(item)
+        return jsonify({
+            "success": True,
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "queries": items,
+        })
+    except Exception:
+        logger.exception("Gagal mengambil query logs.")
+        return _error("Gagal mengambil query logs.", 500)
+    finally:
+        conn.close()
+
+
 @knowledge_gap_bp.get("/candidates")
 @login_required
 def candidates():
@@ -210,8 +285,10 @@ def candidate_detail(gap_id: str):
         queries = conn.execute(
             """SELECT query_log_id, question_text, effective_question, domain_status,
                       evidence_status, retrieval_status, query_scope, response_mode,
-                      response_found, selected_headings_json, supported_aspects_json,
-                      unsupported_aspects_json, diagnostics_json, created_at
+                      response_found, source_type, source_run_id, source_case_id,
+                      source_category, source_language, selected_headings_json,
+                      supported_aspects_json, unsupported_aspects_json, diagnostics_json,
+                      retrieval_snapshot_json, created_at
                FROM query_logs WHERE candidate_id=?
                ORDER BY created_at DESC LIMIT 50""",
             (gap_id,),
@@ -246,6 +323,7 @@ def candidate_detail(gap_id: str):
                 ("supported_aspects_json", []),
                 ("unsupported_aspects_json", []),
                 ("diagnostics_json", {}),
+                ("retrieval_snapshot_json", {}),
             ):
                 parsed = _parse_json(data.pop(key), fallback)
                 data[key.removesuffix("_json")] = parsed
