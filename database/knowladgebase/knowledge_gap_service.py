@@ -100,7 +100,9 @@ def _evidence_status(result: dict[str, Any], retrieval: dict[str, Any]) -> str:
 
 
 def _selected_headings(result: dict[str, Any], retrieval: dict[str, Any]) -> list[dict[str, Any]]:
-    analysis = result.get("analysis") or retrieval.get("context") or {}
+    analysis = result.get("analysis") or {}
+    if not isinstance(analysis, dict):
+        analysis = {}
     selected = analysis.get("selected_headings") or retrieval.get("selected_headings") or []
     output: list[dict[str, Any]] = []
     for item in selected[:10] if isinstance(selected, list) else []:
@@ -217,7 +219,15 @@ class KnowledgeGapService:
         retrieval_status = str(result.get("status") or retrieval.get("status") or "unknown").lower()
         domain = _domain_status(result, retrieval)
         evidence = _evidence_status(result, retrieval)
-        candidate_type = _candidate_type(domain, evidence, retrieval, retrieval_status)
+        retrieval_for_classification = dict(retrieval)
+        retrieval_for_classification["evidence_verification"] = (
+            retrieval.get("evidence_verification")
+            or result.get("evidence_verification")
+            or {}
+        )
+        candidate_type = _candidate_type(
+            domain, evidence, retrieval_for_classification, retrieval_status
+        )
         query_log_id = f"QLOG-{uuid.uuid4().hex}"
         session_hash = (
             hashlib.sha256(session_id.encode("utf-8")).hexdigest()
