@@ -74,6 +74,13 @@ def _domain_status(result: dict[str, Any], retrieval: dict[str, Any]) -> str:
 
 
 def _evidence_status(result: dict[str, Any], retrieval: dict[str, Any]) -> str:
+    # Domain uncertainty/out-of-domain is decided before evidence inspection;
+    # an evidence decision must not collapse these independent dimensions.
+    retrieval_status = str(result.get("status") or retrieval.get("status") or "").lower()
+    plan = retrieval.get("query_plan") or {}
+    domain_status = str(plan.get("domain_status") or "").upper()
+    if retrieval_status in {"domain_uncertain", "out_of_domain"} or domain_status in {"UNCERTAIN", "OUT_OF_DOMAIN"}:
+        return "NOT_EVALUATED"
     verification = (
         result.get("evidence_verification")
         or retrieval.get("evidence_verification")
@@ -92,9 +99,6 @@ def _evidence_status(result: dict[str, Any], retrieval: dict[str, Any]) -> str:
     if decision == "INSUFFICIENT":
         return "RELATED_CONTEXT_ONLY" if has_context else "NO_RELEVANT_CONTEXT"
     if decision in {"VERIFICATION_ERROR", "ERROR"}:
-        return "NOT_EVALUATED"
-    status = str(result.get("status") or retrieval.get("status") or "").lower()
-    if status in {"domain_uncertain", "out_of_domain"}:
         return "NOT_EVALUATED"
     return "RELATED_CONTEXT_ONLY" if has_context else "NO_RELEVANT_CONTEXT"
 
