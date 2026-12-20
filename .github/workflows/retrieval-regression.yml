@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - fix/retrieval-k1-k2-k3-evidence-gate
+      - fix/retrieval-threshold-070-uncertain-response
   pull_request:
     branches:
       - main
@@ -43,8 +44,10 @@ jobs:
             retrival.test_retrieval_domain_confidence \
             retrival.test_domain_relevance \
             retrival.test_semantic_retriever \
+            retrival.test_retrieval_pipeline_uncertain \
             LLM.test_evidence_verifier \
             LLM.test_chatbot_evidence_gate \
+            LLM.test_uncertain_response_prompt \
             database.knowladgebase.test_alias_display_order \
             database.knowladgebase.test_knowledge_gap_management
           python -m database.knowladgebase.test_knowledge_base_migration

@@ -58,6 +58,12 @@ def _result_metadata(retrieval_result, context_meta, query_scope):
         ),
         "selected_headings": selected_headings,
     }
+    # Carry the evidence-qualified uncertain state through to the prompt.
+    # It is a routing hint only; per-chunk content remains the factual evidence.
+    if context_meta.get("domain_uncertain_with_heading_evidence"):
+        payload["domain_uncertain_with_heading_evidence"] = True
+    if context_meta.get("uncertain_intent"):
+        payload["uncertain_intent"] = True
 
     if scope_info:
         # Whitelist: plan lengkap dari pipeline (ranking heading, ambang, katalog) hanya

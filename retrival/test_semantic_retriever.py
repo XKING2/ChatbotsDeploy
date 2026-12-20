@@ -27,7 +27,7 @@ class SemanticRetrieverScoreThresholdTests(unittest.TestCase):
     def setUp(self):
         self.retriever = SemanticRetriever(
             chunk_collection=None,
-            min_score_threshold=0.50,
+            min_score_threshold=0.70,
             top_k=5,
             pool_cap=10,
             broad_max_per_heading=5,
@@ -51,6 +51,7 @@ class SemanticRetrieverScoreThresholdTests(unittest.TestCase):
         self.assertTrue(
             all(item["score"] >= self.retriever.min_score_threshold for item in results)
         )
+        self.assertNotIn("C2", [item["id"] for item in results])
 
     def test_global_search_filters_before_top_k_and_preserves_catalog(self):
         probe = [
@@ -77,12 +78,12 @@ class SemanticRetrieverScoreThresholdTests(unittest.TestCase):
         with patch.dict(
             os.environ,
             {
-                "RETRIEVAL_MIN_CHUNK_SCORE": "0.55",
+                "RETRIEVAL_MIN_CHUNK_SCORE": "0.70",
                 "RETRIEVAL_ENABLE_GLOBAL_RESCUE": "0",
             },
         ):
             retriever = SemanticRetriever(None)
-        self.assertAlmostEqual(retriever.min_score_threshold, 0.55)
+        self.assertAlmostEqual(retriever.min_score_threshold, 0.70)
         self.assertFalse(retriever.enable_global_rescue)
 
     def test_global_rescue_requires_both_probe_rank_and_score_margin(self):
@@ -121,7 +122,7 @@ class SemanticRetrieverScoreThresholdTests(unittest.TestCase):
         ]
         retriever = SemanticRetriever(
             ScopedCollection(),
-            min_score_threshold=0.55,
+            min_score_threshold=0.70,
             enable_global_rescue=True,
             rescue_rank=6,
             rescue_margin=0.05,
@@ -138,6 +139,16 @@ class SemanticRetrieverScoreThresholdTests(unittest.TestCase):
         self.assertNotIn("C3", ids)
         rescued = [item for item in results if item.get("selection_role") == "global_rescue"]
         self.assertEqual([item["id"] for item in rescued], ["C2"])
+
+    def test_broad_search_keeps_only_score_070_and_above(self):
+        retriever = SemanticRetriever(None, min_score_threshold=0.70, pool_cap=8)
+        probe = [
+            chunk("HIGH", 0.83, "H1", 1),
+            chunk("EDGE", 0.70, "H2", 2),
+            chunk("LOW", 0.699, "H3", 3),
+        ]
+        results = retriever.search([1.0, 0.0], {"query_scope": "broad"}, probe=probe)
+        self.assertEqual([item["id"] for item in results], ["HIGH", "EDGE"])
 
     def test_score_threshold_must_be_finite_and_in_cosine_range(self):
         for value in (-1.01, 1.01, float("inf"), float("nan")):
