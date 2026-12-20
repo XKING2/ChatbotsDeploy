@@ -11,15 +11,15 @@ class SemanticRetriever:
         self,
         chunk_collection,
         top_k: int = 12,
-        probe_k: int = 30,
-        scoped_k: int = 24,
-        rescue_rank: int = 6,
+        probe_k: int = 20,
+        scoped_k: int = 12,
+        rescue_rank: int = 4,
         rescue_margin: float = 0.05,
-        rescue_max: int = 4,
-        pool_cap: int = 16,
+        rescue_max: int = 2,
+        pool_cap: int = 8,
         global_max_per_heading: int = 1,
-        broad_max_per_heading: int = 2,
-        per_entity_k: int = 4,
+        broad_max_per_heading: int = 1,
+        per_entity_k: int = 3,
         min_score_threshold: float | None = None,
         enable_global_rescue: bool | None = None,
     ):
@@ -37,7 +37,7 @@ class SemanticRetriever:
         self.broad_max_per_heading = max(1, int(broad_max_per_heading))
         self.per_entity_k = max(1, int(per_entity_k))
         if min_score_threshold is None:
-            raw_threshold = os.getenv("RETRIEVAL_MIN_CHUNK_SCORE", "0.55").strip()
+            raw_threshold = os.getenv("RETRIEVAL_MIN_CHUNK_SCORE", "0.70").strip()
             try:
                 min_score_threshold = float(raw_threshold)
             except ValueError as exc:
