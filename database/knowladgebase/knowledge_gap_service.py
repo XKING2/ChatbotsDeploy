@@ -85,6 +85,8 @@ def _safe_candidate_metrics(value: Any) -> dict[str, int | float | bool]:
 
 def _domain_status(result: dict[str, Any], retrieval: dict[str, Any]) -> str:
     plan = retrieval.get("query_plan") or {}
+    if not isinstance(plan, dict):
+        plan = {}
     domain = plan.get("domain_status")
     if not domain:
         relevance = plan.get("domain_relevance") or {}
@@ -109,6 +111,8 @@ def _evidence_status(result: dict[str, Any], retrieval: dict[str, Any]) -> str:
     # an evidence decision must not collapse these independent dimensions.
     retrieval_status = str(result.get("status") or retrieval.get("status") or "").lower()
     plan = retrieval.get("query_plan") or {}
+    if not isinstance(plan, dict):
+        plan = {}
     domain_status = str(plan.get("domain_status") or "").upper()
     if retrieval_status in {"domain_uncertain", "out_of_domain"} or domain_status in {"UNCERTAIN", "OUT_OF_DOMAIN"}:
         return "NOT_EVALUATED"
@@ -117,6 +121,8 @@ def _evidence_status(result: dict[str, Any], retrieval: dict[str, Any]) -> str:
         or retrieval.get("evidence_verification")
         or {}
     )
+    if not isinstance(verification, dict):
+        verification = {}
     decision = str(verification.get("decision") or "").upper()
     has_context = any(
         isinstance(item, dict) and item.get("type") != "heading_catalog"
@@ -205,6 +211,8 @@ def _candidate_type(
     if domain_status == "UNCERTAIN":
         return "DOMAIN_REVIEW"
     verification = retrieval.get("evidence_verification") or {}
+    if not isinstance(verification, dict):
+        verification = {}
     if domain_status == "IN_DOMAIN" and str(verification.get("decision") or "").upper() == "VERIFICATION_ERROR":
         return "EVIDENCE_ANALYSIS_ISSUE"
     if domain_status != "IN_DOMAIN" or retrieval_status in ERROR_STATUSES:
@@ -273,12 +281,18 @@ class KnowledgeGapService:
             or retrieval.get("evidence_verification")
             or {}
         )
+        if not isinstance(verification, dict):
+            verification = {}
         supported = _sanitize_payload(verification.get("supported_aspects") or [])
         unsupported = _sanitize_payload(verification.get("unsupported_aspects") or [])
         headings = _selected_headings(result, retrieval)
         chunk_snapshots = _chunk_snapshots(retrieval)
         plan = retrieval.get("query_plan") or {}
+        if not isinstance(plan, dict):
+            plan = {}
         domain_relevance = plan.get("domain_relevance") or retrieval.get("domain_relevance") or {}
+        if not isinstance(domain_relevance, dict):
+            domain_relevance = {}
         confidence_value = domain_relevance.get("domain_score", domain_relevance.get("domain_margin"))
         try:
             domain_confidence = float(confidence_value) if confidence_value is not None else None
