@@ -92,6 +92,7 @@
             upload: "Upload Dokumen",
             audit: "Riwayat Perubahan",
             "search-history": "Histori Pencarian",
+            "knowledge-gaps": "Tinjauan Pertanyaan",
         };
         const title = $("#topbarTitle");
         if (title) title.textContent = titles[name] || "Dashboard Admin";
@@ -101,6 +102,9 @@
         if (name === "search-history") {
             loadSearchHistoryHeadings();
             loadSearchHistory();
+        }
+        if (name === "knowledge-gaps") {
+            window.dispatchEvent(new Event("question-management:show"));
         }
         $("#adminApp")?.classList.remove("admin-sidebar-open");
         $("#adminMenuButton")?.setAttribute("aria-expanded", "false");
