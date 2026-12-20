@@ -7,23 +7,13 @@ from LLM.context_formatter import format_context
 from LLM.prompt_builder import build_prompt
 from LLM.generator import generate_answer, LLMUnavailableError
 from LLM.evidence_verifier import verify_evidence
+from LLM.out_of_domain_response import build_out_of_domain_response
 from LLM.rate_limiter import RateLimiter
 from util.terminal_report import (
     terminal_detail, terminal_note, terminal_retrieval, terminal_section,
     terminal_stage, with_terminal_report,
 )
 
-
-OUT_OF_DOMAIN_MESSAGE = (
-    "Maaf, saya hanya dapat membantu pertanyaan yang informasinya tersedia dalam "
-    "basis pengetahuan layanan keimigrasian.\n\n"
-    "Sorry, I can only help with questions covered by the immigration-service "
-    "knowledge base.\n\n"
-    "申し訳ありませんが、出入国管理サービスの知識ベースにある情報に関する質問のみお答えできます。\n\n"
-    "Извините, я могу помочь только с вопросами, информация по которым есть в "
-    "базе знаний иммиграционной службы.\n\n"
-    "抱歉，我只能回答出入境服务知识库中所包含的问题。"
-)
 
 NOT_FOUND_MESSAGE = (
     "Maaf, saya belum menemukan informasi yang sesuai dalam dokumen "
@@ -219,7 +209,7 @@ class ImmigrationChatbot:
             if retrieval_status in {"search_error", "embedding_failed"}:
                 answer = SEARCH_ERROR_MESSAGE
             elif retrieval_status == "out_of_domain":
-                answer = OUT_OF_DOMAIN_MESSAGE
+                answer = build_out_of_domain_response(effective_question)
             else:
                 answer = NOT_FOUND_MESSAGE
             context = "Tidak ada informasi relevan yang lolos validasi retrieval."
