@@ -366,10 +366,11 @@ def record_knowledge_query(
             answer=answer,
         )
         app.logger.info(
-            "Knowledge Gap query captured: domain=%s evidence=%s candidate=%s",
+            "Question captured: domain=%s evidence=%s review=%s answered=%s",
             captured.get("domain_status"),
             captured.get("evidence_status"),
-            captured.get("candidate_id") or "-",
+            captured.get("review_type") or "-",
+            bool(captured.get("is_answered")),
         )
     except Exception:
         # Observability must never turn a successful chatbot answer into an error.
