@@ -167,11 +167,11 @@ def _candidate_type(
         return None
     if domain_status == "UNCERTAIN":
         return "DOMAIN_REVIEW"
+    verification = retrieval.get("evidence_verification") or {}
+    if domain_status == "IN_DOMAIN" and str(verification.get("decision") or "").upper() == "VERIFICATION_ERROR":
+        return "EVIDENCE_ANALYSIS_ISSUE"
     if domain_status != "IN_DOMAIN" or retrieval_status in ERROR_STATUSES:
         return None
-    verification = retrieval.get("evidence_verification") or {}
-    if str(verification.get("decision") or "").upper() == "VERIFICATION_ERROR":
-        return "EVIDENCE_ANALYSIS_ISSUE"
     if evidence_status in {"PARTIAL", "RELATED_CONTEXT_ONLY", "NO_RELEVANT_CONTEXT"}:
         diagnostics = retrieval.get("candidate_diagnostics") or {}
         raw_count = len(retrieval.get("raw_results") or [])
@@ -232,6 +232,13 @@ class KnowledgeGapService:
         unsupported = verification.get("unsupported_aspects") or []
         headings = _selected_headings(result, retrieval)
         chunk_snapshots = _chunk_snapshots(retrieval)
+        plan = retrieval.get("query_plan") or {}
+        domain_relevance = plan.get("domain_relevance") or retrieval.get("domain_relevance") or {}
+        confidence_value = domain_relevance.get("domain_score", domain_relevance.get("domain_margin"))
+        try:
+            domain_confidence = float(confidence_value) if confidence_value is not None else None
+        except (TypeError, ValueError):
+            domain_confidence = None
         diagnostics = {
             "response_status": retrieval_status,
             "response_found": bool(result.get("found")),
@@ -304,16 +311,16 @@ class KnowledgeGapService:
                 conn.execute(
                     """INSERT INTO query_logs (
                         query_log_id, question_text, normalized_question,
-                        effective_question, session_hash, domain_status,
+                        effective_question, session_hash, domain_status, domain_confidence,
                         evidence_status, retrieval_status, query_scope,
                         response_mode, response_found, candidate_id,
                         selected_headings_json, supported_aspects_json,
                         unsupported_aspects_json, diagnostics_json, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         query_log_id, safe_question, normalized,
                         sanitize_question(str(result.get("effective_question") or "")) or None,
-                        session_hash, domain, evidence, retrieval_status,
+                        session_hash, domain, domain_confidence, evidence, retrieval_status,
                         str(result.get("query_scope") or retrieval.get("query_scope") or "")[:40] or None,
                         response_mode, int(bool(result.get("found"))), candidate_id,
                         _json(headings), _json(supported), _json(unsupported),
