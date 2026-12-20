@@ -291,6 +291,35 @@
         return wrap;
     }
 
+    function renderReviews(reviews) {
+        const wrap = document.createElement("div");
+        wrap.className = "kg-review-history";
+        if (!reviews.length) {
+            const empty = document.createElement("p");
+            empty.textContent = "Belum ada riwayat keputusan admin.";
+            wrap.append(empty);
+            return wrap;
+        }
+        reviews.forEach(review => {
+            const item = document.createElement("article");
+            item.className = "kg-review-history-item";
+            const header = document.createElement("div");
+            header.className = "kg-review-history-meta";
+            header.textContent = date(review.created_at) + " · " + (review.admin_name || "Admin");
+            const transition = document.createElement("strong");
+            transition.textContent = [
+                review.action || "REVIEW",
+                review.old_status ? review.old_status + " → " : "",
+                review.new_status || "",
+            ].join(" ");
+            const notes = document.createElement("p");
+            notes.textContent = review.notes || "Tidak ada catatan.";
+            item.append(header, transition, notes);
+            wrap.append(item);
+        });
+        return wrap;
+    }
+
     function renderEvidence(records) {
         const wrap = document.createElement("div");
         wrap.className = "kg-evidence-list";
@@ -434,6 +463,7 @@
             body.append(section("Riwayat pertanyaan", renderHistory(data.queries || [])));
             body.append(section("Bukti retrieval tersimpan", renderEvidence(data.evidence || [])));
             body.append(section("Review dan keputusan admin", reviewForm(item)));
+            body.append(section("Riwayat review admin", renderReviews(data.reviews || [])));
             const staged = document.createElement("p");
             staged.className = "kg-candidate-staged";
             staged.textContent = "Dokumen staging terkait: " + (data.staged_documents || []).length;
