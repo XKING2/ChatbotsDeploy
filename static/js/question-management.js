@@ -558,10 +558,19 @@
         });
     }
 
+    function refreshVisibleView() {
+        if (!$("#qmStats")) return;
+        Promise.all([
+            loadSummary(),
+            state.tab === "review" ? loadReviews() : loadAnswered(),
+        ]).catch(error => notify("error", "Gagal memuat pengelolaan pertanyaan", error.message));
+    }
+
+    window.addEventListener("question-management:show", refreshVisibleView);
+
     document.addEventListener("DOMContentLoaded", () => {
         if (!$("#qmStats")) return;
         bindEvents();
-        Promise.all([loadSummary(), loadReviews()])
-            .catch(error => notify("error", "Gagal memuat pengelolaan pertanyaan", error.message));
+        refreshVisibleView();
     });
 })();
