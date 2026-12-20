@@ -7,6 +7,7 @@ All tests use a temporary SQLite database. The active Knowledge Base is not touc
 """
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from contextlib import closing
@@ -53,7 +54,7 @@ class KnowledgeGapManagementTests(unittest.TestCase):
             question, result, session_id=session, answer="Informasi belum tersedia."
         )
 
-    def test_schema_v4_created_in_one_database(self):
+    def test_schema_v5_created_in_one_database(self):
         with closing(connect(self.db_path)) as conn:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
             tables = {
@@ -61,7 +62,7 @@ class KnowledgeGapManagementTests(unittest.TestCase):
                     "SELECT name FROM sqlite_master WHERE type='table'"
                 )
             }
-            self.assertEqual(version, 4)
+            self.assertEqual(version, 5)
             self.assertTrue({
                 "documents", "chunks", "chunk_embeddings", "audit_logs",
                 "query_logs", "knowledge_gap_candidates",
@@ -141,6 +142,74 @@ class KnowledgeGapManagementTests(unittest.TestCase):
         captured = self.service.record_query("Apa syarat layanan ini?", result)
         self.assertIsNone(captured["candidate_id"])
         self.assertEqual(captured["evidence_status"], "SUFFICIENT")
+
+    def test_evaluation_source_and_retrieval_snapshot_are_saved_for_sufficient_queries(self):
+        result = {
+            "status": "found",
+            "found": True,
+            "answer": "Jawaban didukung sumber.",
+            "effective_question": "Apa syarat layanan?",
+            "llm_generation_called": True,
+            "evidence_verification": {
+                "decision": "SUFFICIENT",
+                "supported_aspects": ["Syarat A"],
+                "unsupported_aspects": [],
+            },
+            "retrieval": {
+                "status": "found",
+                "found": True,
+                "query_scope": "specific",
+                "query_plan": {
+                    "domain_status": "IN_DOMAIN",
+                    "domain_status_source": "semantic_domain_gate",
+                },
+                "relevant_chunks": [{
+                    "type": "chunk",
+                    "id": "CHK-001",
+                    "heading": "Layanan",
+                    "subheading": "Persyaratan",
+                    "source": "SOP.pdf",
+                    "page_start": 3,
+                    "score": 0.91,
+                    "content": "Pemohon wajib menyiapkan dokumen A.",
+                }],
+                "raw_results": [],
+                "candidate_diagnostics": {"semantic_search_candidate_count": 1},
+            },
+        }
+        captured = self.service.record_query(
+            "Apa syarat layanan?",
+            result,
+            session_id="evaluation:RUN-001:HH90-ID-K1-01",
+            answer=result["answer"],
+            source_metadata={
+                "source_type": "HALLUCINATION_EVALUATION",
+                "run_id": "RUN-001",
+                "question_id": "HH90-ID-K1-01",
+                "category": "K1",
+                "language": "id",
+            },
+        )
+        self.assertIsNone(captured["candidate_id"])
+
+        with closing(connect(self.db_path)) as conn:
+            row = conn.execute(
+                """SELECT question_text, source_type, source_run_id, source_case_id,
+                          source_category, source_language, retrieval_snapshot_json
+                   FROM query_logs WHERE query_log_id=?""",
+                (captured["query_log_id"],),
+            ).fetchone()
+
+        snapshot = json.loads(row["retrieval_snapshot_json"])
+        self.assertEqual(row["question_text"], "Apa syarat layanan?")
+        self.assertEqual(row["source_type"], "HALLUCINATION_EVALUATION")
+        self.assertEqual(row["source_run_id"], "RUN-001")
+        self.assertEqual(row["source_case_id"], "HH90-ID-K1-01")
+        self.assertEqual(row["source_category"], "K1")
+        self.assertEqual(row["source_language"], "id")
+        self.assertEqual(snapshot["selected_chunk_count"], 1)
+        self.assertEqual(snapshot["selected_chunks"][0]["chunk_id"], "CHK-001")
+        self.assertEqual(snapshot["selected_chunks"][0]["score"], 0.91)
 
     def test_common_personal_identifiers_are_redacted_before_logging(self):
         question = (
