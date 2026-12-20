@@ -3,9 +3,9 @@
 Jalankan dari root proyek:
     python makedb.py
 
-Untuk database v1, backup dibuat terlebih dahulu sebelum migrasi schema v2.
+Untuk database lama, backup dibuat terlebih dahulu sebelum migrasi schema terkini (V3).
 """
-from database.knowladgebase.migration_v2 import main
+from database.knowladgebase.migration_v3 import main
 
 
 if __name__ == "__main__":
