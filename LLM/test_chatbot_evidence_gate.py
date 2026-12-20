@@ -63,19 +63,33 @@ class ChatbotEvidenceGateTests(unittest.TestCase):
             "rationale": "Chunk hanya membahas perpanjangan ITAS.",
         }
 
-    def test_insufficient_evidence_prevents_final_llm_generation(self):
+    def test_insufficient_question_with_relevant_chunk_generates_grounded_finding(self):
         bot = ImmigrationChatbot(
             retrieval_pipeline=StubRetrievalPipeline(),
             evidence_verifier=lambda _q, _context: self._verdict("INSUFFICIENT"),
         )
-        with patch("LLM.chatbot.generate_answer") as generate:
+        with patch(
+            "LLM.chatbot.generate_answer",
+            return_value=(
+                "Pada heading **PERPANJANGAN IZIN TINGGAL TERBATAS**, "
+                "subheading **Prosedur** memuat informasi tentang perpanjangan ITAS. "
+                "Namun, dokumen ini tidak menjelaskan hak bekerja di perusahaan lain."
+            ),
+        ) as generate:
             result = bot.ask("Apakah pemegang ITAS boleh bekerja di perusahaan lain?")
 
-        generate.assert_not_called()
-        self.assertFalse(result["found"])
-        self.assertEqual(result["status"], "evidence_insufficient")
+        generate.assert_called_once()
+        prompt = generate.call_args.args[0]
+        self.assertIn("PERPANJANGAN IZIN TINGGAL TERBATAS", prompt)
+        self.assertIn("Prosedur", prompt)
+        self.assertIn("jelaskan temuan dokumen yang relevan", prompt)
+        self.assertTrue(result["found"])
         self.assertEqual(result["evidence_verification"]["decision"], "INSUFFICIENT")
-        self.assertFalse(result["llm_generation_called"])
+        self.assertEqual(
+            result["evidence_verification"]["response_mode"],
+            "grounded_finding_with_limits",
+        )
+        self.assertTrue(result["llm_generation_called"])
 
     def test_partial_evidence_is_sent_with_explicit_answer_limits(self):
         bot = ImmigrationChatbot(
