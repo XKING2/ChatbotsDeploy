@@ -52,6 +52,37 @@ def normalize_question(value: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def _sanitize_payload(value: Any, *, depth: int = 0) -> Any:
+    """Redact direct identifiers from verifier text before JSON persistence."""
+    if depth > 4:
+        return None
+    if isinstance(value, str):
+        return sanitize_question(value)[:1000]
+    if isinstance(value, (int, float, bool)) or value is None:
+        return value
+    if isinstance(value, list):
+        return [_sanitize_payload(item, depth=depth + 1) for item in value[:30]]
+    if isinstance(value, dict):
+        return {
+            str(key)[:80]: _sanitize_payload(item, depth=depth + 1)
+            for key, item in list(value.items())[:30]
+        }
+    return sanitize_question(str(value))[:300]
+
+
+def _safe_candidate_metrics(value: Any) -> dict[str, int | float | bool]:
+    """Keep counters/scores only; never copy free-form diagnostic text."""
+    if not isinstance(value, dict):
+        return {}
+    allowed = ("count", "score", "threshold", "margin", "rank", "top_k", "probe_k", "rescue")
+    metrics: dict[str, int | float | bool] = {}
+    for key, item in value.items():
+        key_text = str(key)[:80]
+        if any(token in key_text.casefold() for token in allowed) and isinstance(item, (int, float, bool)):
+            metrics[key_text] = item
+    return metrics
+
+
 def _domain_status(result: dict[str, Any], retrieval: dict[str, Any]) -> str:
     plan = retrieval.get("query_plan") or {}
     domain = plan.get("domain_status")
@@ -215,7 +246,7 @@ class KnowledgeGapService:
         retrieval = result.get("retrieval") or {}
         if not isinstance(retrieval, dict):
             retrieval = {}
-        safe_question = sanitize_question(question)
+        safe_question = sanitize_question(question)[:4000]
         normalized = normalize_question(safe_question)
         if not normalized:
             normalized = "pertanyaan-tidak-terbaca"
@@ -242,8 +273,8 @@ class KnowledgeGapService:
             or retrieval.get("evidence_verification")
             or {}
         )
-        supported = verification.get("supported_aspects") or []
-        unsupported = verification.get("unsupported_aspects") or []
+        supported = _sanitize_payload(verification.get("supported_aspects") or [])
+        unsupported = _sanitize_payload(verification.get("unsupported_aspects") or [])
         headings = _selected_headings(result, retrieval)
         chunk_snapshots = _chunk_snapshots(retrieval)
         plan = retrieval.get("query_plan") or {}
@@ -260,7 +291,7 @@ class KnowledgeGapService:
             "domain_status_source": (
                 (retrieval.get("query_plan") or {}).get("domain_status_source")
             ),
-            "candidate_diagnostics": retrieval.get("candidate_diagnostics") or {},
+            "candidate_diagnostics": _safe_candidate_metrics(retrieval.get("candidate_diagnostics")),
             "retrieved_chunk_count": len(chunk_snapshots),
             "llm_generation_called": bool(result.get("llm_generation_called")),
             "timings": result.get("timings") or {},
@@ -333,7 +364,7 @@ class KnowledgeGapService:
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         query_log_id, safe_question, normalized,
-                        sanitize_question(str(result.get("effective_question") or "")) or None,
+                        sanitize_question(str(result.get("effective_question") or ""))[:4000] or None,
                         session_hash, domain, domain_confidence, evidence, retrieval_status,
                         str(result.get("query_scope") or retrieval.get("query_scope") or "")[:40] or None,
                         response_mode, int(bool(result.get("found"))), candidate_id,
