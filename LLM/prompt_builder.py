@@ -138,6 +138,17 @@ def _retrieval_scope_instructions(context_metadata: dict) -> str:
             "layanan terhadap isi content masing-masing."
         )
 
+    if context_metadata.get("domain_uncertain_with_heading_evidence"):
+        lines.append(
+            "PERTANYAAN UNCERTAIN DENGAN TEMUAN HEADING: Domain pertanyaan belum "
+            "sepenuhnya pasti, tetapi sistem telah menemukan Heading terkonfirmasi dan "
+            "Chunk relevan. Jangan menolak atau hanya meminta maaf. Awali dengan menyebut "
+            "Heading yang benar-benar muncul pada contexts, lalu jelaskan informasi yang "
+            "tertulis pada Subheading terkait. Bedakan secara eksplisit antara temuan "
+            "dokumen dan hal yang belum dapat dipastikan. Jangan memperluas temuan menjadi "
+            "kesimpulan tentang seluruh layanan atau menjawab bagian yang tidak didukung."
+        )
+
     return "\n".join(lines)
 
 
@@ -238,11 +249,12 @@ ATURAN KHUSUS BERDASARKAN JENIS PERTANYAAN
 - Pertanyaan lanjutan: gunakan percakapan sebelumnya untuk memahami apa yang dirujuk, tetapi verifikasi jawaban faktualnya pada context saat ini.
 
 GAYA PENULISAN
-- Mulailah dengan satu kalimat pembuka singkat, hangat, dan wajar dalam bahasa jawaban.
-- Jika informasi tidak tersedia, gunakan permintaan maaf singkat dalam bahasa jawaban.
-- Setelah pembuka, sampaikan informasi secara natural, jelas, dan mudah dipahami seperti petugas layanan yang membantu pengguna.
-- Jangan mengulang pertanyaan kata demi kata.
-- Jangan menambah ringkasan ulang atau tawaran yang tidak diminta.
+- Mulailah secara langsung dan natural dengan inti temuan dokumen, bukan permintaan maaf generik.
+- Untuk pertanyaan UNCERTAIN yang memiliki Heading/Chunk relevan, sebutkan nama Heading dan Subheading yang benar-benar ada pada contexts sebagai bukti cakupan informasi yang ditemukan.
+- Jelaskan fakta yang memang tertulis pada content. Setelah itu, nyatakan dengan spesifik bagian pertanyaan yang belum dapat dipastikan karena tidak tercantum atau tidak didukung dokumen.
+- Gunakan variasi kalimat sesuai Heading, Subheading, dan isi dokumen. Jangan memakai satu template pembuka atau penolakan yang sama untuk semua pertanyaan.
+- Minta maaf hanya bila memang diperlukan, secara singkat; jangan jadikan permintaan maaf sebagai keseluruhan jawaban ketika ada temuan relevan.
+- Jangan mengulang pertanyaan kata demi kata dan jangan menambah fakta dari luar context.
 
 FORMAT TAMPILAN
 - Gunakan Markdown sederhana.
