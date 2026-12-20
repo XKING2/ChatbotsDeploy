@@ -47,6 +47,7 @@ jobs:
             retrival.test_retrieval_pipeline_uncertain \
             LLM.test_evidence_verifier \
             LLM.test_chatbot_evidence_gate \
+            LLM.test_uncertain_response_prompt \
             database.knowladgebase.test_alias_display_order \
             database.knowladgebase.test_knowledge_gap_management
           python -m database.knowladgebase.test_knowledge_base_migration
