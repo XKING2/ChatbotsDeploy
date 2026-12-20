@@ -30,6 +30,8 @@ EXPECTED_TABLES = {
     "knowledge_gap_evidence",
     "knowledge_gap_reviews",
     "document_upload_staging",
+    "question_review_queue",
+    "answered_questions",
 }
 EXPECTED_TRIGGERS = {
     "trg_audit_logs_no_update",
@@ -71,6 +73,10 @@ def main() -> int:
         query_columns = {
             row["name"] for row in conn.execute("PRAGMA table_info(query_logs)")
         }
+        required_query_columns = {"answer_text"}
+        query_columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(query_logs)")
+        }
         required_query_columns = {
             "source_type", "source_run_id", "source_case_id",
             "source_category", "source_language", "retrieval_snapshot_json",
@@ -89,6 +95,7 @@ def main() -> int:
         print(f"  integrity_check: {integrity}")
         print(f"  foreign_key_check errors: {len(fk_errors)}")
         print(f"  schema version: {schema_version}")
+        print("  query_logs V6 answer_text:", "OK" if required_query_columns.issubset(query_columns) else "MISSING")
         missing_query_columns = sorted(required_query_columns - query_columns)
         print("  query_logs V5 fields:", "OK" if not missing_query_columns else f"MISSING {missing_query_columns}")
 
@@ -102,7 +109,8 @@ def main() -> int:
         and EXPECTED_TRIGGERS.issubset(triggers)
         and integrity == "ok"
         and len(fk_errors) == 0
-        and schema_version == 5
+        and schema_version == 6
+        and required_query_columns.issubset(query_columns)
         and required_query_columns.issubset(query_columns)
     )
     print("\n" + "=" * 60)
