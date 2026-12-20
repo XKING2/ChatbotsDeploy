@@ -563,6 +563,7 @@ class SQLiteKnowledgeBaseIngestionService:
                         "alias_id": alias_id, "alias_scope": "SUBHEADING",
                         "heading_id": db_hid, "subheading_id": db_sid,
                         "alias_text": alias, "normalized_text": _normal(alias),
+                        "display_order": alias_order,
                     })
                     metadata_inputs.append({
                         "entity_type": "ALIAS", "entity_id": alias_id,
