@@ -1,9 +1,10 @@
-"""Safe CLI migration for the SQLite Knowledge Base schema through V3.
+"""Legacy-compatible schema migration CLI.
 
-Run from the repository root:
-    python -m database.knowladgebase.migration_v3
-    python -m database.makedb
+For the current schema V4, prefer:
+    python -m database.knowladgebase.migration_v4
 
+This earlier module is retained for existing operator scripts. It delegates to
+initialize_database(), which upgrades sequentially to the current SCHEMA_VERSION.
 An existing database is backed up before its schema is upgraded.
 """
 from __future__ import annotations
