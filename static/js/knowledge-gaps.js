@@ -39,6 +39,18 @@
         node.append(item);
     }
 
+    function tableMessage(body, text, colspan) {
+        if (!body) return;
+        body.replaceChildren();
+        const row = document.createElement("tr");
+        const td = document.createElement("td");
+        td.className = "ak-empty";
+        td.colSpan = colspan;
+        td.textContent = text;
+        row.append(td);
+        body.append(row);
+    }
+
     function cell(row, value, className = "") {
         const td = document.createElement("td");
         td.className = className;
@@ -196,7 +208,7 @@
 
     async function loadCandidates() {
         const body = $("#kgCandidateRows");
-        message(body, "Memuat kandidat…", "ak-empty");
+        tableMessage(body, "Memuat kandidat…", 6);
         const params = new URLSearchParams({
             limit: String(state.limit),
             offset: String(state.offset),
@@ -223,7 +235,7 @@
             if (state.selectedGapId) await loadDetail(state.selectedGapId);
             else message($("#kgCandidateDetail"), "Pilih kandidat Knowledge Gap untuk melihat detailnya.");
         } catch (error) {
-            message(body, error.message, "ak-empty");
+            tableMessage(body, error.message, 6);
             notify("error", "Gagal memuat kandidat", error.message);
         }
     }
@@ -463,7 +475,7 @@
 
     async function loadStaged() {
         const body = $("#kgStagedRows");
-        message(body, "Memuat antrean dokumen…", "ak-empty");
+        tableMessage(body, "Memuat antrean dokumen…", 6);
         try {
             const data = await api("/staged-documents");
             body.replaceChildren();
@@ -510,7 +522,7 @@
                 body.append(row);
             });
         } catch (error) {
-            message(body, error.message, "ak-empty");
+            tableMessage(body, error.message, 6);
         }
     }
 
