@@ -30,6 +30,8 @@ EXPECTED_TABLES = {
     "knowledge_gap_evidence",
     "knowledge_gap_reviews",
     "document_upload_staging",
+    "question_review_queue",
+    "answered_questions",
 }
 EXPECTED_TRIGGERS = {
     "trg_audit_logs_no_update",
@@ -71,10 +73,11 @@ def main() -> int:
         query_columns = {
             row["name"] for row in conn.execute("PRAGMA table_info(query_logs)")
         }
-        required_query_columns = {
+        required_v5_columns = {
             "source_type", "source_run_id", "source_case_id",
             "source_category", "source_language", "retrieval_snapshot_json",
         }
+        required_v6_columns = {"answer_text"}
 
         print("\n[1] TABLE VALIDATION")
         for name in sorted(EXPECTED_TABLES):
@@ -89,8 +92,8 @@ def main() -> int:
         print(f"  integrity_check: {integrity}")
         print(f"  foreign_key_check errors: {len(fk_errors)}")
         print(f"  schema version: {schema_version}")
-        missing_query_columns = sorted(required_query_columns - query_columns)
-        print("  query_logs V5 fields:", "OK" if not missing_query_columns else f"MISSING {missing_query_columns}")
+        print("  query_logs V5 fields:", "OK" if required_v5_columns.issubset(query_columns) else "MISSING")
+        print("  query_logs V6 answer_text:", "OK" if required_v6_columns.issubset(query_columns) else "MISSING")
 
         print("\n[4] RECORD COUNTS")
         for name in sorted(EXPECTED_TABLES & tables):
@@ -102,8 +105,9 @@ def main() -> int:
         and EXPECTED_TRIGGERS.issubset(triggers)
         and integrity == "ok"
         and len(fk_errors) == 0
-        and schema_version == 5
-        and required_query_columns.issubset(query_columns)
+        and schema_version == 6
+        and required_v5_columns.issubset(query_columns)
+        and required_v6_columns.issubset(query_columns)
     )
     print("\n" + "=" * 60)
     print("DATABASE STRUCTURE: " + ("PASSED" if passed else "NEEDS REVIEW"))

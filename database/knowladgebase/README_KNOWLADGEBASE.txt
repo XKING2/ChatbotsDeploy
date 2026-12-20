@@ -146,3 +146,50 @@ Catatan:
 - File hasil judge dan skor halusinasi tetap disimpan oleh evaluation database;
   query_logs menyimpan interaksi dan jejak retrieval aktual pada Knowledge Base.
 - source_type membedakan traffic benchmark dari pengunjung chatbot.
+
+
+SCHEMA V6 - SIMPLE QUESTION MANAGEMENT
+--------------------------------------
+Schema V6 menyederhanakan tampilan admin menjadi dua daftar utama.
+
+1. question_review_queue
+   Menampung pertanyaan yang:
+   - OUT_OF_DOMAIN: tidak terkait layanan imigrasi, dapat dibatalkan oleh admin.
+   - UNCERTAIN: cakupan belum pasti.
+   - IN_DOMAIN tetapi PARTIAL / RELATED_CONTEXT_ONLY / NO_RELEVANT_CONTEXT:
+     Heading atau konteks terkait mungkin ditemukan, tetapi dokumen tidak mendukung
+     jawaban spesifik yang diminta. Pertanyaan ini juga masuk antrean UNCERTAIN.
+
+   Status admin:
+   - PENDING: menunggu review.
+   - REVIEWING: sedang ditinjau.
+   - DATA_ADDED: admin sudah menambahkan/memperbarui data resmi.
+   - CANCELLED: admin membatalkan pertanyaan (misalnya karena di luar cakupan).
+
+2. answered_questions
+   Menampung pertanyaan yang domain-nya IN_DOMAIN, Evidence Gate memberi
+   keputusan SUFFICIENT, LLM berhasil menghasilkan jawaban, dan response_found=1.
+
+Tabel query_logs tetap menjadi catatan teknis setiap interaksi. Kolom answer_text
+menyimpan teks jawaban chatbot lengkap (dengan redaksi pola pengenal pribadi langsung).
+Kedua tabel di atas hanya menjadi daftar kerja admin dan menautkan record ke query_logs.
+Snapshot retrieval tetap menyimpan Heading, Subheading, Chunk terpilih, kandidat Chunk,
+skor, dan cuplikan isi. Pertanyaan tidak menjadi Chunk/fakta Knowledge Base.
+
+Tampilan admin baru:
+  Tinjauan Pertanyaan
+    - Perlu Ditinjau: UNCERTAIN dan OUT_OF_DOMAIN dalam satu tabel.
+    - Sudah Terjawab: pertanyaan yang dijawab dengan bukti cukup.
+  Detail pertanyaan menampilkan jawaban chatbot dan Chunk yang ditemukan.
+  Aksi admin: Mulai Review, Tambah/Perbarui Data (membuka menu Upload Dokumen),
+  Tandai Data Sudah Ditambahkan, atau Batalkan Pertanyaan.
+
+Tabel lama knowledge_gap_candidates, knowledge_gap_evidence,
+knowledge_gap_reviews, dan document_upload_staging dipertahankan untuk menjaga
+riwayat lama dan kompatibilitas; alur admin baru tidak lagi menggunakannya.
+
+Migrasi V6:
+  python -m database.knowladgebase.migration_v6
+  python -m database.knowladgebase.check_knowledge_db
+  python -m database.knowladgebase.test_knowledge_gap_management
+  python -m database.knowladgebase.test_knowledge_base_migration

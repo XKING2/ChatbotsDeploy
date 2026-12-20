@@ -288,9 +288,10 @@ class KnowledgeGapService:
             or result.get("evidence_verification")
             or {}
         )
-        candidate_type = _candidate_type(
-            domain, evidence, retrieval_for_classification, retrieval_status
-        )
+        # The admin workflow is intentionally simple: uncertain/out-of-domain
+        # questions go to one review queue; only fully supported answers go
+        # to the answered list. Legacy candidate tables are no longer populated.
+        candidate_type = None
         query_log_id = f"QLOG-{uuid.uuid4().hex}"
         session_hash = (
             hashlib.sha256(session_id.encode("utf-8")).hexdigest()
@@ -387,6 +388,43 @@ class KnowledgeGapService:
             else "ABSTAINED" if not bool(result.get("found"))
             else "UNKNOWN"
         )
+        answer_text = sanitize_question(
+            str(answer or result.get("answer") or "")
+        )[:20000] or None
+
+        review_type = None
+        review_reason = None
+        if domain == "OUT_OF_DOMAIN":
+            review_type = "OUT_OF_DOMAIN"
+            review_reason = "OUT_OF_DOMAIN"
+        elif domain == "UNCERTAIN":
+            review_type = "UNCERTAIN"
+            review_reason = "DOMAIN_UNCERTAIN"
+        elif domain == "IN_DOMAIN" and evidence == "PARTIAL":
+            review_type = "UNCERTAIN"
+            review_reason = "PARTIAL_EVIDENCE"
+        elif domain == "IN_DOMAIN" and evidence == "RELATED_CONTEXT_ONLY":
+            review_type = "UNCERTAIN"
+            review_reason = "RELATED_CONTEXT_ONLY"
+        elif domain == "IN_DOMAIN" and evidence == "NO_RELEVANT_CONTEXT":
+            review_type = "UNCERTAIN"
+            review_reason = "NO_RELEVANT_CONTEXT"
+        elif domain not in {"IN_DOMAIN", "OUT_OF_DOMAIN", "UNCERTAIN"} and retrieval_status not in ERROR_STATUSES:
+            review_type = "UNCERTAIN"
+            review_reason = "EVIDENCE_NOT_SUFFICIENT"
+
+        # API/provider errors are operational incidents, not missing KB records.
+        if retrieval_status in ERROR_STATUSES and domain != "OUT_OF_DOMAIN":
+            review_type = None
+            review_reason = None
+
+        is_answered = (
+            domain == "IN_DOMAIN"
+            and evidence == "SUFFICIENT"
+            and bool(result.get("llm_generation_called"))
+            and bool(result.get("found"))
+            and retrieval_status not in ERROR_STATUSES
+        )
 
         conn = connect(self.db_path)
         try:
@@ -447,8 +485,8 @@ class KnowledgeGapService:
                         source_type, source_run_id, source_case_id, source_category,
                         source_language, selected_headings_json, supported_aspects_json,
                         unsupported_aspects_json, diagnostics_json, retrieval_snapshot_json,
-                        created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        created_at, answer_text
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         query_log_id, safe_question, normalized,
                         sanitize_question(str(result.get("effective_question") or ""))[:4000] or None,
@@ -457,30 +495,39 @@ class KnowledgeGapService:
                         response_mode, int(bool(result.get("found")),), candidate_id,
                         source_type, source_run_id, source_case_id, source_category, source_language,
                         _json(headings), _json(supported), _json(unsupported),
-                        _json(diagnostics), _json(retrieval_snapshot), now,
+                        _json(diagnostics), _json(retrieval_snapshot), now, answer_text,
                     ),
                 )
 
-                if candidate_id:
+                if review_type:
                     conn.execute(
-                        """INSERT INTO knowledge_gap_evidence (
-                            evidence_id, gap_id, query_log_id, snapshot_json, created_at
-                        ) VALUES (?, ?, ?, ?, ?)""",
+                        """INSERT INTO question_review_queue (
+                            review_id, query_log_id, review_type, reason_code,
+                            status, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, 'PENDING', ?, ?)""",
                         (
-                            f"GAPE-{uuid.uuid4().hex}", candidate_id, query_log_id,
-                            _json({
-                                "chunks": chunk_snapshots,
-                                "selected_headings": headings,
-                                "supported_aspects": supported,
-                                "unsupported_aspects": unsupported,
-                            }),
+                            f"REV-{uuid.uuid4().hex}",
+                            query_log_id,
+                            review_type,
+                            review_reason,
+                            now,
                             now,
                         ),
+                    )
+                elif is_answered:
+                    conn.execute(
+                        """INSERT INTO answered_questions (
+                            answered_id, query_log_id, created_at
+                        ) VALUES (?, ?, ?)""",
+                        (f"ANS-{uuid.uuid4().hex}", query_log_id, now),
                     )
             return {
                 "query_log_id": query_log_id,
                 "candidate_id": candidate_id,
                 "candidate_type": candidate_type,
+                "review_type": review_type,
+                "review_reason": review_reason,
+                "is_answered": is_answered,
                 "domain_status": domain,
                 "evidence_status": evidence,
                 "source_type": source_type,

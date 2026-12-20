@@ -26,7 +26,7 @@ from typing import Any, Iterator
 from config import KNOWLEDGE_DB_PATH
 
 DB_PATH = Path(KNOWLEDGE_DB_PATH).expanduser()
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 
 SCHEMA_SQL = r"""
@@ -550,6 +550,105 @@ CREATE INDEX IF NOT EXISTS idx_query_logs_source_category
     ON query_logs(source_type, source_category, created_at DESC);
 """
 
+
+MIGRATION_V6_SQL = r"""
+-- Versi 6: alur admin disederhanakan menjadi dua daftar operasional.
+-- query_logs tetap menjadi riwayat teknis, dua tabel berikut menjadi tampilan admin.
+ALTER TABLE query_logs ADD COLUMN answer_text TEXT;
+
+CREATE TABLE IF NOT EXISTS question_review_queue (
+    review_id       TEXT PRIMARY KEY,
+    query_log_id    TEXT NOT NULL UNIQUE,
+    review_type     TEXT NOT NULL
+                    CHECK (review_type IN ('UNCERTAIN', 'OUT_OF_DOMAIN')),
+    reason_code     TEXT NOT NULL
+                    CHECK (reason_code IN (
+                        'DOMAIN_UNCERTAIN', 'OUT_OF_DOMAIN',
+                        'PARTIAL_EVIDENCE', 'RELATED_CONTEXT_ONLY',
+                        'NO_RELEVANT_CONTEXT', 'EVIDENCE_NOT_SUFFICIENT'
+                    )),
+    status          TEXT NOT NULL DEFAULT 'PENDING'
+                    CHECK (status IN ('PENDING', 'REVIEWING', 'DATA_ADDED', 'CANCELLED')),
+    admin_note      TEXT,
+    reviewed_by_id  TEXT,
+    reviewed_by_name TEXT,
+    reviewed_at     TEXT,
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL,
+    FOREIGN KEY (query_log_id) REFERENCES query_logs(query_log_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_question_review_status
+    ON question_review_queue(status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_question_review_type
+    ON question_review_queue(review_type, status);
+CREATE INDEX IF NOT EXISTS idx_question_review_created
+    ON question_review_queue(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS answered_questions (
+    answered_id  TEXT PRIMARY KEY,
+    query_log_id TEXT NOT NULL UNIQUE,
+    created_at   TEXT NOT NULL,
+    FOREIGN KEY (query_log_id) REFERENCES query_logs(query_log_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_answered_questions_created
+    ON answered_questions(created_at DESC);
+
+-- Backfill jawaban lama. Versi sebelumnya hanya menyimpan cuplikan jawaban 500 karakter.
+UPDATE query_logs
+SET answer_text = CASE
+    WHEN json_valid(diagnostics_json)
+    THEN json_extract(diagnostics_json, '$.answer_excerpt')
+    ELSE NULL
+END
+WHERE answer_text IS NULL;
+
+-- Daftar review menyatukan domain tidak pasti, out-of-domain, dan pertanyaan
+-- dalam domain yang konteksnya ditemukan tetapi tidak mendukung jawaban spesifik.
+INSERT OR IGNORE INTO question_review_queue (
+    review_id, query_log_id, review_type, reason_code,
+    status, created_at, updated_at
+)
+SELECT
+    'REV-' || query_log_id,
+    query_log_id,
+    CASE WHEN domain_status = 'OUT_OF_DOMAIN'
+         THEN 'OUT_OF_DOMAIN' ELSE 'UNCERTAIN' END,
+    CASE
+        WHEN domain_status = 'OUT_OF_DOMAIN' THEN 'OUT_OF_DOMAIN'
+        WHEN domain_status = 'UNCERTAIN' THEN 'DOMAIN_UNCERTAIN'
+        WHEN evidence_status = 'PARTIAL' THEN 'PARTIAL_EVIDENCE'
+        WHEN evidence_status = 'RELATED_CONTEXT_ONLY' THEN 'RELATED_CONTEXT_ONLY'
+        WHEN evidence_status = 'NO_RELEVANT_CONTEXT' THEN 'NO_RELEVANT_CONTEXT'
+        ELSE 'EVIDENCE_NOT_SUFFICIENT'
+    END,
+    'PENDING', created_at, created_at
+FROM query_logs
+WHERE domain_status IN ('UNCERTAIN', 'OUT_OF_DOMAIN')
+   OR (
+        domain_status = 'IN_DOMAIN'
+        AND evidence_status IN ('PARTIAL', 'RELATED_CONTEXT_ONLY', 'NO_RELEVANT_CONTEXT')
+        AND retrieval_status NOT IN (
+            'search_error', 'embedding_failed', 'understanding_error',
+            'normalization_error', 'evidence_check_error', 'llm_unavailable',
+            'error', 'empty_question', 'empty_query', 'chatbot_error', 'context_empty'
+        )
+   );
+
+-- Hanya jawaban yang lolos Evidence Gate sebagai SUFFICIENT dan benar-benar
+-- dihasilkan oleh LLM yang masuk daftar "Sudah Terjawab".
+INSERT OR IGNORE INTO answered_questions (
+    answered_id, query_log_id, created_at
+)
+SELECT 'ANS-' || query_log_id, query_log_id, created_at
+FROM query_logs
+WHERE domain_status = 'IN_DOMAIN'
+  AND evidence_status = 'SUFFICIENT'
+  AND response_mode = 'GENERATED'
+  AND response_found = 1;
+"""
+
 def migrate_database(conn: sqlite3.Connection) -> int:
     """Migrasikan database secara berurutan dan atomik hingga schema terkini."""
     version = int(conn.execute("PRAGMA user_version").fetchone()[0])
@@ -616,6 +715,19 @@ def migrate_database(conn: sqlite3.Connection) -> int:
                 conn.rollback()
             raise
         version = 5
+
+    if version == 5:
+        try:
+            conn.executescript(
+                "BEGIN IMMEDIATE;\n"
+                + MIGRATION_V6_SQL
+                + "\nPRAGMA user_version = 6;\nCOMMIT;"
+            )
+        except Exception:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
+        version = 6
 
     return version
 
