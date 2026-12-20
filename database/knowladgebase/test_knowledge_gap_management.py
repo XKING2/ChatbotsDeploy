@@ -76,7 +76,7 @@ class KnowledgeGapManagementTests(unittest.TestCase):
 
         self.assertEqual(first["candidate_id"], second["candidate_id"])
         self.assertEqual(first["candidate_type"], "KNOWLEDGE_GAP")
-        with connect(self.db_path) as conn:
+        with closing(connect(self.db_path)) as conn:
             candidates = conn.execute(
                 "SELECT occurrence_count FROM knowledge_gap_candidates"
             ).fetchall()
@@ -95,7 +95,7 @@ class KnowledgeGapManagementTests(unittest.TestCase):
             decision="INSUFFICIENT",
         )
         self.assertIsNone(record["candidate_id"])
-        with connect(self.db_path) as conn:
+        with closing(connect(self.db_path)) as conn:
             self.assertEqual(
                 conn.execute("SELECT COUNT(*) FROM query_logs").fetchone()[0], 1
             )
@@ -110,7 +110,7 @@ class KnowledgeGapManagementTests(unittest.TestCase):
             status="domain_uncertain",
         )
         self.assertEqual(record["candidate_type"], "DOMAIN_REVIEW")
-        with connect(self.db_path) as conn:
+        with closing(connect(self.db_path)) as conn:
             row = conn.execute(
                 "SELECT gap_type, domain_status, evidence_status "
                 "FROM knowledge_gap_candidates WHERE gap_id=?",
@@ -154,7 +154,7 @@ class KnowledgeGapManagementTests(unittest.TestCase):
         self.assertNotIn("C1234567", sanitized)
 
         self._record(question)
-        with connect(self.db_path) as conn:
+        with closing(connect(self.db_path)) as conn:
             stored = conn.execute("SELECT question_text FROM query_logs").fetchone()[0]
         self.assertNotIn("wahyu@example.com", stored)
         self.assertNotIn("1234567890123456", stored)
