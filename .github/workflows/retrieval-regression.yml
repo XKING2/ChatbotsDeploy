@@ -30,9 +30,9 @@ jobs:
 
       - name: Compile application modules
         run: |
-          python -m compileall -q retrival LLM userquery util
+          python -m compileall -q database retrival LLM userquery util
 
-      - name: Run retrieval and evidence-gate regression tests
+      - name: Run retrieval, evidence-gate and SQLite migration regression tests
         env:
           PYTHONPATH: .
         run: |
@@ -42,4 +42,5 @@ jobs:
             retrival.test_domain_relevance \
             retrival.test_semantic_retriever \
             LLM.test_evidence_verifier \
-            LLM.test_chatbot_evidence_gate
+            LLM.test_chatbot_evidence_gate \
+            database.knowladgebase.test_alias_display_order
