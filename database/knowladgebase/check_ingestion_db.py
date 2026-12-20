@@ -43,10 +43,16 @@ def main() -> int:
         integrity = conn.execute("PRAGMA integrity_check").fetchone()[0]
         fk_errors = conn.execute("PRAGMA foreign_key_check").fetchall()
         version = conn.execute("PRAGMA user_version").fetchone()[0]
+        query_columns = {row[1] for row in conn.execute("PRAGMA table_info(query_logs)")}
+        required_query_columns = {
+            "source_type", "source_run_id", "source_case_id",
+            "source_category", "source_language", "retrieval_snapshot_json",
+        }
         print(f"Schema version: {version}")
         print(f"Tables found: {len(tables)} / {len(EXPECTED_TABLES)}")
         for table in sorted(EXPECTED_TABLES):
             print(f"  [{'OK' if table in tables else 'MISSING'}] {table}")
+        print("V5 query capture columns:", "OK" if required_query_columns.issubset(query_columns) else "MISSING")
         print("Integrity:", integrity)
         print("Foreign-key errors:", len(fk_errors))
         print("\nRecord counts:")
@@ -54,7 +60,7 @@ def main() -> int:
             count = conn.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
             print(f"  {table}: {count}")
 
-    passed = EXPECTED_TABLES.issubset(tables) and version == 4 and integrity == "ok" and not fk_errors
+    passed = EXPECTED_TABLES.issubset(tables) and version == 5 and required_query_columns.issubset(query_columns) and integrity == "ok" and not fk_errors
     print("\n" + "=" * 64)
     print("DATABASE CHECK: " + ("PASSED" if passed else "NEEDS REVIEW"))
     print("=" * 64)
