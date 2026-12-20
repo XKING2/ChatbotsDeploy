@@ -144,7 +144,12 @@ def _selected_headings(result: dict[str, Any], retrieval: dict[str, Any]) -> lis
     analysis = result.get("analysis") or {}
     if not isinstance(analysis, dict):
         analysis = {}
-    selected = analysis.get("selected_headings") or retrieval.get("selected_headings") or []
+    selected = (
+        analysis.get("selected_headings")
+        or result.get("selected_headings")
+        or retrieval.get("selected_headings")
+        or []
+    )
     output: list[dict[str, Any]] = []
     for item in selected[:10] if isinstance(selected, list) else []:
         if isinstance(item, dict):
