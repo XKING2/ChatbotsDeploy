@@ -44,6 +44,7 @@ jobs:
             retrival.test_retrieval_domain_confidence \
             retrival.test_domain_relevance \
             retrival.test_semantic_retriever \
+            retrival.test_retrieval_pipeline_uncertain \\
             LLM.test_evidence_verifier \
             LLM.test_chatbot_evidence_gate \
             database.knowladgebase.test_alias_display_order \
