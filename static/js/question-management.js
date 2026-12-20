@@ -110,7 +110,9 @@
     function headingSummary(item) {
         const snapshot = item.retrieval_snapshot || {};
         const selected = snapshot.selected_headings || item.selected_headings || [];
-        const chunks = snapshot.selected_chunks || [];
+        const chunks = (snapshot.selected_chunks && snapshot.selected_chunks.length)
+            ? snapshot.selected_chunks
+            : (snapshot.raw_candidate_chunks || []);
         const names = [];
         selected.forEach(entry => {
             if (entry && (entry.heading || entry.name)) names.push(entry.heading || entry.name);
@@ -244,12 +246,22 @@
     }
 
     function renderChunks(parent, snapshot) {
-        const chunks = (snapshot && snapshot.selected_chunks) || [];
+        const selected = (snapshot && snapshot.selected_chunks) || [];
+        const chunks = selected.length
+            ? selected
+            : ((snapshot && snapshot.raw_candidate_chunks) || []);
         const wrap = document.createElement("div");
         wrap.className = "qm-chunks";
-        addText(wrap, "h4", "", "Potongan dokumen yang ditemukan");
+        addText(
+            wrap,
+            "h4",
+            "",
+            selected.length
+                ? "Chunk yang dipilih untuk pemeriksaan bukti"
+                : "Kandidat Chunk yang ditemukan tetapi tidak dipilih"
+        );
         if (!chunks.length) {
-            addText(wrap, "p", "qm-muted", "Tidak ada Chunk terpilih dari retrieval.");
+            addText(wrap, "p", "qm-muted", "Tidak ada Chunk yang ditemukan oleh retrieval.");
         } else {
             chunks.slice(0, 8).forEach(chunk => {
                 const card = document.createElement("article");
