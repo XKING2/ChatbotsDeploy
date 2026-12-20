@@ -237,7 +237,7 @@ class SQLiteHeadingCollection(_SQLiteCollectionBase):
                            WHERE ds.subheading_id = a.subheading_id AND d.status = 'ACTIVE'
                        ))
                    )
-                   ORDER BY a.alias_scope, a.alias_text"""
+                   ORDER BY a.alias_scope, a.heading_id, a.subheading_id, a.display_order, a.alias_id"""
             ).fetchall()
 
             heading_hashes = {
