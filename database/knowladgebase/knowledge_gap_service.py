@@ -261,6 +261,7 @@ class KnowledgeGapService:
         *,
         session_id: str | None = None,
         answer: str | None = None,
+        source_metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         if not isinstance(question, str) or not question.strip():
             raise ValueError("Pertanyaan harus berupa teks yang tidak kosong.")
@@ -300,7 +301,15 @@ class KnowledgeGapService:
         supported = _sanitize_payload(verification.get("supported_aspects") or [])
         unsupported = _sanitize_payload(verification.get("unsupported_aspects") or [])
         headings = _selected_headings(result, retrieval)
-        chunk_snapshots = _chunk_snapshots(retrieval)
+        chunk_snapshots = _chunk_snapshots(retrieval, limit=20)
+        source_metadata = source_metadata if isinstance(source_metadata, dict) else {}
+        source_type = str(source_metadata.get("source_type") or "LIVE_CHAT").strip().upper()
+        if source_type not in {"LIVE_CHAT", "HALLUCINATION_EVALUATION"}:
+            raise ValueError(f"source_type tidak dikenal: {source_type}")
+        source_run_id = sanitize_question(str(source_metadata.get("run_id") or ""))[:160] or None
+        source_case_id = sanitize_question(str(source_metadata.get("question_id") or ""))[:160] or None
+        source_category = sanitize_question(str(source_metadata.get("category") or "")).upper()[:20] or None
+        source_language = sanitize_question(str(source_metadata.get("language") or "")).lower()[:20] or None
         plan = retrieval.get("query_plan") or {}
         if not isinstance(plan, dict):
             plan = {}
@@ -312,7 +321,43 @@ class KnowledgeGapService:
             domain_confidence = float(confidence_value) if confidence_value is not None else None
         except (TypeError, ValueError):
             domain_confidence = None
+        best_candidate = retrieval.get("best_candidate") or {}
+        if not isinstance(best_candidate, dict):
+            best_candidate = {}
+        raw_results = retrieval.get("raw_results") or []
+        selected_results = retrieval.get("relevant_chunks") or []
+        retrieval_snapshot = {
+            "retrieval_status": retrieval_status,
+            "query_scope": result.get("query_scope") or retrieval.get("query_scope"),
+            "retrieval_found": bool(retrieval.get("found", result.get("found"))),
+            "selected_chunk_count": len([
+                item for item in selected_results
+                if isinstance(item, dict) and item.get("type") == "chunk"
+            ]),
+            "raw_chunk_candidate_count": len([
+                item for item in raw_results
+                if isinstance(item, dict) and item.get("type") == "chunk"
+            ]),
+            "selected_chunks": chunk_snapshots,
+            "selected_headings": headings,
+            "best_candidate": _sanitize_payload({
+                key: best_candidate.get(key)
+                for key in (
+                    "id", "chunk_id", "heading_id", "heading",
+                    "subheading_id", "subheading", "source",
+                    "page", "page_start", "page_end", "score", "type",
+                )
+                if key in best_candidate
+            }),
+            "query_plan": _sanitize_payload(plan),
+            "candidate_diagnostics": _safe_candidate_metrics(
+                retrieval.get("candidate_diagnostics")
+            ),
+        }
         diagnostics = {
+            "source_type": source_type,
+            "source_run_id": source_run_id,
+            "source_case_id": source_case_id,
             "response_status": retrieval_status,
             "response_found": bool(result.get("found")),
             "query_scope": result.get("query_scope") or retrieval.get("query_scope"),
@@ -385,17 +430,20 @@ class KnowledgeGapService:
                         effective_question, session_hash, domain_status, domain_confidence,
                         evidence_status, retrieval_status, query_scope,
                         response_mode, response_found, candidate_id,
-                        selected_headings_json, supported_aspects_json,
-                        unsupported_aspects_json, diagnostics_json, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        source_type, source_run_id, source_case_id, source_category,
+                        source_language, selected_headings_json, supported_aspects_json,
+                        unsupported_aspects_json, diagnostics_json, retrieval_snapshot_json,
+                        created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         query_log_id, safe_question, normalized,
                         sanitize_question(str(result.get("effective_question") or ""))[:4000] or None,
                         session_hash, domain, domain_confidence, evidence, retrieval_status,
                         str(result.get("query_scope") or retrieval.get("query_scope") or "")[:40] or None,
-                        response_mode, int(bool(result.get("found"))), candidate_id,
+                        response_mode, int(bool(result.get("found")),), candidate_id,
+                        source_type, source_run_id, source_case_id, source_category, source_language,
                         _json(headings), _json(supported), _json(unsupported),
-                        _json(diagnostics), now,
+                        _json(diagnostics), _json(retrieval_snapshot), now,
                     ),
                 )
 
@@ -421,6 +469,9 @@ class KnowledgeGapService:
                 "candidate_type": candidate_type,
                 "domain_status": domain,
                 "evidence_status": evidence,
+                "source_type": source_type,
+                "source_run_id": source_run_id,
+                "source_case_id": source_case_id,
             }
         finally:
             conn.close()
