@@ -5,6 +5,7 @@ on:
     branches:
       - fix/retrieval-k1-k2-k3-evidence-gate
       - fix/retrieval-threshold-070-uncertain-response
+      - fix/ood-dynamic-single-language-response
   pull_request:
     branches:
       - main
@@ -27,7 +28,7 @@ jobs:
       - name: Install minimal runtime dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install numpy google-genai python-dotenv lingua-language-detector>=2.0.2
+          python -m pip install numpy google-genai python-dotenv 'lingua-language-detector>=2.0.2'
 
       - name: Compile application modules
         run: |
