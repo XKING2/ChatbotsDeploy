@@ -43,4 +43,6 @@ jobs:
             retrival.test_semantic_retriever \
             LLM.test_evidence_verifier \
             LLM.test_chatbot_evidence_gate \
-            database.knowladgebase.test_alias_display_order
+            database.knowladgebase.test_alias_display_order \
+            database.knowladgebase.test_knowledge_gap_management
+          python -m database.knowladgebase.test_knowledge_base_migration
