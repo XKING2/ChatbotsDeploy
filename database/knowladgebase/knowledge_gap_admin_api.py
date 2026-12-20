@@ -34,7 +34,7 @@ GAP_TYPES = {
     "KNOWLEDGE_GAP", "RETRIEVAL_GAP", "CHUNK_INTEGRITY_ISSUE",
     "EVIDENCE_ANALYSIS_ISSUE", "DOMAIN_REVIEW",
 }
-STAGING_STATUSES = {"PENDING_REVIEW", "APPLIED", "REJECTED", "FAILED"}
+STAGING_STATUSES = {"PENDING_REVIEW", "APPLYING", "APPLIED", "REJECTED", "FAILED"}
 MAX_PDF_BYTES = 50 * 1024 * 1024
 
 
@@ -524,12 +524,34 @@ def apply_staged_document(staging_id: str):
             return _error("Signature file bukan PDF valid.", 409)
 
     actor = _actor()
+
+    # Atomically claim the staging row before any ingestion work. This prevents
+    # duplicate clicks or a second admin session from applying the same PDF twice.
+    claim_conn = connect(DB_PATH)
+    try:
+        with transaction(claim_conn):
+            claim = claim_conn.execute(
+                """UPDATE document_upload_staging
+                   SET status='APPLYING', reviewed_by_id=?, reviewed_by_name=?,
+                       review_note='Sedang diterapkan ke dokumen induk.', updated_at=?
+                   WHERE staging_id=? AND status='PENDING_REVIEW'""",
+                (
+                    str(actor.actor_id) if actor.actor_id is not None else None,
+                    actor.name, utc_now(), staging_id,
+                ),
+            )
+            if claim.rowcount != 1:
+                return _error("PDF sudah diproses oleh admin lain atau statusnya berubah.", 409)
+    finally:
+        claim_conn.close()
+
+    ingestion_result = None
     try:
         # Reuse the existing single-master partial-update pipeline:
         # no new documents row and unrelated Heading/Subheading pairs are preserved.
         service = SingleMasterDocumentService(db_path=DB_PATH)
-        result = service.partial_update_pdf(source, actor=actor)
-        batch_id = result.get("batch_id")
+        ingestion_result = service.partial_update_pdf(source, actor=actor)
+        batch_id = ingestion_result.get("batch_id")
         now = utc_now()
         conn = connect(DB_PATH)
         try:
@@ -538,8 +560,8 @@ def apply_staged_document(staging_id: str):
                     "SELECT * FROM document_upload_staging WHERE staging_id=?",
                     (staging_id,),
                 ).fetchone()
-                if current is None or current["status"] != "PENDING_REVIEW":
-                    raise RuntimeError("Status staging berubah saat ingestion berjalan.")
+                if current is None or current["status"] != "APPLYING":
+                    raise RuntimeError("Status staging berubah setelah ingestion berjalan.")
                 conn.execute(
                     """UPDATE document_upload_staging
                        SET status='APPLIED', reviewed_by_id=?, reviewed_by_name=?,
@@ -595,7 +617,7 @@ def apply_staged_document(staging_id: str):
                 "PDF berhasil diterapkan. Kandidat terkait tetap menunggu validasi "
                 "ulang dan belum otomatis ditandai selesai."
             ),
-            "result": result,
+            "result": ingestion_result,
             "staging_id": staging_id,
         })
     except Exception as error:
@@ -604,21 +626,38 @@ def apply_staged_document(staging_id: str):
             conn = connect(DB_PATH)
             try:
                 with transaction(conn):
-                    conn.execute(
-                        """UPDATE document_upload_staging
-                           SET status='FAILED', reviewed_by_id=?, reviewed_by_name=?,
-                               review_note=?, updated_at=?
-                           WHERE staging_id=? AND status='PENDING_REVIEW'""",
-                        (
-                            str(actor.actor_id) if actor.actor_id is not None else None,
-                            actor.name, f"{type(error).__name__}: {error}"[:1000],
-                            utc_now(), staging_id,
-                        ),
-                    )
+                    if ingestion_result is None:
+                        conn.execute(
+                            """UPDATE document_upload_staging
+                               SET status='FAILED', review_note=?, updated_at=?
+                               WHERE staging_id=? AND status='APPLYING'""",
+                            (f"{type(error).__name__}: {error}"[:1000], utc_now(), staging_id),
+                        )
+                    else:
+                        # The knowledge-base ingestion already committed. Do not
+                        # label the PDF as failed merely because follow-up tracking
+                        # failed; make the partial-update result discoverable.
+                        conn.execute(
+                            """UPDATE document_upload_staging
+                               SET status='APPLIED', reviewed_by_id=?, reviewed_by_name=?,
+                                   review_note=?, ingestion_batch_id=?, updated_at=?
+                               WHERE staging_id=? AND status='APPLYING'""",
+                            (
+                                str(actor.actor_id) if actor.actor_id is not None else None,
+                                actor.name,
+                                "Partial update berhasil, tetapi pencatatan status lanjutan gagal. Periksa batch ingestion dan validasi kandidat.",
+                                ingestion_result.get("batch_id"), utc_now(), staging_id,
+                            ),
+                        )
             finally:
                 conn.close()
         except Exception:
-            logger.exception("Gagal menyimpan status FAILED untuk staging %s.", staging_id)
+            logger.exception("Gagal menyimpan hasil akhir staging %s.", staging_id)
+        if ingestion_result is not None:
+            return _error(
+                "Partial update sudah berhasil dijalankan, tetapi pencatatan hasil review gagal. Periksa ingestion batch dan validasi Knowledge Base sebelum mengulang proses.",
+                500,
+            )
         return _error(
             f"PDF gagal diterapkan. Data Knowledge Base sebelumnya dipertahankan. Detail: {error}",
             409,
