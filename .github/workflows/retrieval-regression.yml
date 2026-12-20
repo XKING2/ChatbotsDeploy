@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - fix/retrieval-k1-k2-k3-evidence-gate
+      - fix/retrieval-threshold-070-uncertain-response
   pull_request:
     branches:
       - main
