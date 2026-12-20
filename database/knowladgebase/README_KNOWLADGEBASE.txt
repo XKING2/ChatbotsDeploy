@@ -46,3 +46,64 @@ Catatan:
 - database/chunker.py di luar folder ini tetap dibutuhkan untuk split_text(),
   build_retrieval_text(), generate_content_chunk_id(), dan chunk_sections().
   Jangan hapus file database/chunker.py.
+
+
+
+SCHEMA V4 - KNOWLEDGE GAP MANAGEMENT
+------------------------------------
+Schema V4 menambahkan lima tabel operasional di file database yang sama:
+  query_logs                  Pertanyaan pengguna dan hasil klasifikasi retrieval.
+  knowledge_gap_candidates    Kandidat isu knowledge/retrieval/domain untuk review admin.
+  knowledge_gap_evidence      Snapshot chunk dan aspek bukti saat pertanyaan diproses.
+  knowledge_gap_reviews       Riwayat keputusan dan catatan admin.
+  document_upload_staging     Antrean PDF resmi sebelum diterapkan.
+
+Database tetap satu:
+  data/Knowladge_base/knowledge_base.sqlite3
+
+File sementara PDF staging disimpan terpisah dari tabel KB, di folder:
+  data/Knowladge_base/staging/
+Metadata, status, hash file, serta histori review-nya tersimpan di SQLite yang sama.
+PDF staging tidak memengaruhi dokumen induk sampai admin menekan "Terapkan ke KB".
+
+Workflow:
+  pertanyaan pengguna
+    -> query_logs (pertanyaan disamarkan dari beberapa pengenal pribadi langsung)
+    -> klasifikasi domain dan bukti
+    -> kandidat gap (hanya untuk IN_DOMAIN yang perlu review,
+       atau UNCERTAIN yang masuk antrean DOMAIN_REVIEW)
+    -> admin review sumber resmi
+    -> upload PDF ke staging
+    -> pemeriksaan hash dan signature PDF
+    -> admin setujui penerapan
+    -> SingleMasterDocumentService.partial_update_pdf()
+    -> kandidat UPDATED_PENDING_VALIDATION
+    -> admin uji ulang pertanyaan terkait
+    -> tandai RESOLVED dengan jenis penyelesaian dan catatan.
+
+Aturan klasifikasi:
+- OUT_OF_DOMAIN: hanya dicatat untuk analitik; tidak membuat kandidat knowledge gap.
+- UNCERTAIN: masuk DOMAIN_REVIEW, bukan langsung dianggap kekurangan dokumen.
+- IN_DOMAIN + PARTIAL / RELATED_CONTEXT_ONLY / NO_RELEVANT_CONTEXT:
+  dibuat sebagai kandidat KNOWLEDGE_GAP atau RETRIEVAL_GAP.
+- Kesalahan verifikasi bukti dicatat sebagai EVIDENCE_ANALYSIS_ISSUE.
+- Pertanyaan tidak pernah dimasukkan langsung sebagai fakta ke Knowledge Base.
+- Pengelompokan awal menggunakan normalisasi teks yang konservatif (huruf besar/kecil
+  dan tanda baca); kemiripan semantik tetap perlu keputusan admin.
+
+Migrasi dan pemeriksaan:
+  python -m database.knowladgebase.migration_v4
+  python -m database.knowladgebase.check_knowledge_db
+  python -m database.knowladgebase.test_knowledge_gap_management
+  python -m database.knowladgebase.test_knowledge_base_migration
+
+Aplikasi juga menjalankan initialize_database() ketika Flask dimulai; jika versi
+database lebih lama dari V4, initializer membuat backup terlebih dahulu sebelum
+migrasi. Meski demikian, jalankan migrasi dan pemeriksaan pada maintenance window
+serta tutup worker lain sebelum meng-upgrade database utama.
+
+Catatan privasi:
+Redaksi otomatis menutupi beberapa pola langsung seperti email, nomor telepon,
+nomor 16 digit, dan pola nomor paspor umum sebelum pertanyaan disalin ke query_logs.
+Ini adalah perlindungan awal, bukan anonimisasi menyeluruh. Jangan menyimpan informasi
+sensitif yang tidak diperlukan, dan batasi akses halaman admin sesuai kebutuhan.
