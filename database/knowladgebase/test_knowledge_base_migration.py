@@ -113,7 +113,6 @@ def main() -> None:
             heading_columns = {row[1] for row in conn.execute("PRAGMA table_info(headings)")}
             subheading_columns = {row[1] for row in conn.execute("PRAGMA table_info(subheadings)")}
             query_columns = {row[1] for row in conn.execute("PRAGMA table_info(query_logs)")}
-            query_columns = {row[1] for row in conn.execute("PRAGMA table_info(query_logs)")}
             integrity = conn.execute("PRAGMA integrity_check").fetchone()[0]
             fk_errors = conn.execute("PRAGMA foreign_key_check").fetchall()
 
