@@ -27,7 +27,7 @@ class SemanticRetrieverScoreThresholdTests(unittest.TestCase):
     def setUp(self):
         self.retriever = SemanticRetriever(
             chunk_collection=None,
-            min_score_threshold=0.50,
+            min_score_threshold=0.70,
             top_k=5,
             pool_cap=10,
             broad_max_per_heading=5,
@@ -51,6 +51,7 @@ class SemanticRetrieverScoreThresholdTests(unittest.TestCase):
         self.assertTrue(
             all(item["score"] >= self.retriever.min_score_threshold for item in results)
         )
+        self.assertNotIn("C2", [item["id"] for item in results])
 
     def test_global_search_filters_before_top_k_and_preserves_catalog(self):
         probe = [
