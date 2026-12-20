@@ -583,6 +583,24 @@ class RetrievalPipeline:
                 uncertain["retrieval_found"] = bool(ranked_chunks)
                 return uncertain
 
+        # Heading/facets in the final context must describe the evidence actually
+        # selected, not just semantic plan candidates. This matters for uncertain
+        # intent/domain queries where the confirmed heading is evidence-led.
+        selected_heading_rows = []
+        seen_heading_ids = set()
+        for item in ranked_chunks:
+            hid = str(item.get("heading_id") or "")
+            if not hid or hid in seen_heading_ids:
+                continue
+            seen_heading_ids.add(hid)
+            selected_heading_rows.append({
+                "heading_id": hid,
+                "heading": item.get("heading"),
+            })
+        plan = dict(plan)
+        plan["entities"] = selected_heading_rows or (plan.get("entities") or [])
+        plan["entity_ids"] = [row["heading_id"] for row in selected_heading_rows] or (plan.get("entity_ids") or [])
+
         # 8. FAQ/informasi umum diturunkan bila layanan spesifik sudah terkonfirmasi.
         with terminal_stage(
             "Seleksi bukti dan provenance",
