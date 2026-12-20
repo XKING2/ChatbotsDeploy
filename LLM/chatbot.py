@@ -325,18 +325,33 @@ class ImmigrationChatbot:
                     )
                 else:
                     if evidence_decision == "INSUFFICIENT":
-                        found = False
-                        status = "evidence_insufficient"
-                        answer = NOT_FOUND_MESSAGE
-                        retrieval_result["found"] = False
-                        retrieval_result["status"] = "evidence_insufficient"
-                        retrieval_result["answerability"] = "INSUFFICIENT"
-                        terminal_note(
-                            "Chunk ditemukan, tetapi isinya tidak mendukung jawaban yang diminta. Generasi LLM dilewati.",
-                            level="warning",
-                        )
-                        terminal_detail("Status pemanggilan LLM", "Dilewati - bukti tidak mencukupi")
-                    else:
+                        # Do not let a metadata-only heading become an answer.
+                        # But when the current context contains a real, high-score
+                        # chunk, let Gemini explain the document finding and its
+                        # limits instead of returning a passive generic apology.
+                        if llm_chunks:
+                            evidence_verification = dict(evidence_verification)
+                            evidence_verification["response_mode"] = "grounded_finding_with_limits"
+                            retrieval_result["evidence_verification"] = evidence_verification
+                            retrieval_result["answerability"] = "INSUFFICIENT_WITH_RELEVANT_FINDING"
+                            terminal_note(
+                                "Bukti belum menjawab seluruh pertanyaan, tetapi dokumen memuat temuan relevan. LLM diminta menjelaskan temuan berdasarkan Heading/Subheading beserta batas informasinya.",
+                                level="warning",
+                            )
+                            terminal_detail("Status pemanggilan LLM", "Dilanjutkan - jawaban temuan terbatas")
+                        else:
+                            found = False
+                            status = "evidence_insufficient"
+                            answer = NOT_FOUND_MESSAGE
+                            retrieval_result["found"] = False
+                            retrieval_result["status"] = "evidence_insufficient"
+                            retrieval_result["answerability"] = "INSUFFICIENT"
+                            terminal_note(
+                                "Tidak ada Chunk berisi bukti yang dapat ditampilkan. Generasi LLM dilewati.",
+                                level="warning",
+                            )
+                            terminal_detail("Status pemanggilan LLM", "Dilewati - bukti tidak ditemukan")
+                    if evidence_decision != "INSUFFICIENT" or llm_chunks:
                         with terminal_stage(
                             "Menyusun prompt dan aturan jawaban",
                             "Menggabungkan pertanyaan pengguna, konteks percakapan untuk resolusi rujukan, context JSON, hasil pemeriksaan bukti, serta batasan agar Gemini hanya menjawab berdasarkan isi dokumen.",
