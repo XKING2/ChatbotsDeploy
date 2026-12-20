@@ -26,7 +26,7 @@ from typing import Any, Iterator
 from config import KNOWLEDGE_DB_PATH
 
 DB_PATH = Path(KNOWLEDGE_DB_PATH).expanduser()
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 SCHEMA_SQL = r"""
@@ -354,6 +354,33 @@ CREATE INDEX IF NOT EXISTS idx_alias_embeddings_model
 """
 
 
+MIGRATION_V3_SQL = r"""
+-- Versi 3: simpan urutan alias secara eksplisit.
+-- Backfill memakai urutan rowid karena diagnostik membuktikan bahwa urutan
+-- penyisipan itulah yang dipakai ketika hash Heading lama dibuat.
+ALTER TABLE aliases ADD COLUMN display_order INTEGER NOT NULL DEFAULT 0
+    CHECK (display_order >= 0);
+
+UPDATE aliases
+SET display_order = (
+    SELECT COUNT(*)
+    FROM aliases AS previous
+    WHERE previous.alias_scope = aliases.alias_scope
+      AND previous.heading_id = aliases.heading_id
+      AND previous.subheading_id IS aliases.subheading_id
+      AND previous.rowid <= aliases.rowid
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_aliases_heading_display_order
+    ON aliases(heading_id, display_order)
+    WHERE alias_scope = 'HEADING';
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_aliases_subheading_display_order
+    ON aliases(subheading_id, display_order)
+    WHERE alias_scope = 'SUBHEADING';
+"""
+
+
 def migrate_database(conn: sqlite3.Connection) -> int:
     """Migrasikan database secara berurutan dan atomik hingga schema terkini."""
     version = int(conn.execute("PRAGMA user_version").fetchone()[0])
@@ -382,12 +409,74 @@ def migrate_database(conn: sqlite3.Connection) -> int:
             raise
         version = 2
 
+    if version == 2:
+        try:
+            conn.executescript(
+                "BEGIN IMMEDIATE;\n"
+                + MIGRATION_V3_SQL
+                + "\nPRAGMA user_version = 3;\nCOMMIT;"
+            )
+        except Exception:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
+        version = 3
+
     return version
 
 
-def initialize_database(db_path: str | Path | None = None) -> Path | str:
+
+def create_schema_backup(db_path: str | Path) -> Path | None:
+    """Buat backup konsisten sebelum migrasi schema pada database yang sudah ada."""
+    raw_target = str(db_path)
+    if raw_target == ":memory:":
+        return None
+
+    target = Path(raw_target).expanduser().resolve()
+    if not target.is_file() or target.stat().st_size == 0:
+        return None
+
+    source = sqlite3.connect(str(target), timeout=30)
+    try:
+        version = int(source.execute("PRAGMA user_version").fetchone()[0])
+        table_count = int(source.execute(
+            "SELECT COUNT(*) FROM sqlite_master "
+            "WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        ).fetchone()[0])
+        if version >= SCHEMA_VERSION or table_count == 0:
+            return None
+
+        backup_dir = target.parent / "backups"
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        backup_path = backup_dir / (
+            f"{target.stem}.pre_schema_v{version}_to_v{SCHEMA_VERSION}_{timestamp}.sqlite3"
+        )
+        if backup_path.exists():
+            raise FileExistsError(f"Backup schema sudah ada; tidak ditimpa: {backup_path}")
+
+        destination = sqlite3.connect(str(backup_path), timeout=30)
+        try:
+            source.backup(destination)
+            integrity = destination.execute("PRAGMA integrity_check").fetchone()[0]
+            if integrity != "ok":
+                raise RuntimeError(f"Backup schema gagal integrity_check: {integrity}")
+        finally:
+            destination.close()
+        return backup_path
+    finally:
+        source.close()
+
+
+def initialize_database(
+    db_path: str | Path | None = None,
+    *,
+    backup_before_migration: bool = True,
+) -> Path | str:
     """Membuat schema baru atau menaikkan database lama tanpa menghapus data."""
     target = str(db_path or DB_PATH)
+    if backup_before_migration:
+        create_schema_backup(target)
     conn = connect(target)
     try:
         version = int(conn.execute("PRAGMA user_version").fetchone()[0])
