@@ -68,6 +68,13 @@ def main() -> int:
         integrity = conn.execute("PRAGMA integrity_check").fetchone()[0]
         fk_errors = conn.execute("PRAGMA foreign_key_check").fetchall()
         schema_version = conn.execute("PRAGMA user_version").fetchone()[0]
+        query_columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(query_logs)")
+        }
+        required_query_columns = {
+            "source_type", "source_run_id", "source_case_id",
+            "source_category", "source_language", "retrieval_snapshot_json",
+        }
 
         print("\n[1] TABLE VALIDATION")
         for name in sorted(EXPECTED_TABLES):
@@ -82,6 +89,8 @@ def main() -> int:
         print(f"  integrity_check: {integrity}")
         print(f"  foreign_key_check errors: {len(fk_errors)}")
         print(f"  schema version: {schema_version}")
+        missing_query_columns = sorted(required_query_columns - query_columns)
+        print("  query_logs V5 fields:", "OK" if not missing_query_columns else f"MISSING {missing_query_columns}")
 
         print("\n[4] RECORD COUNTS")
         for name in sorted(EXPECTED_TABLES & tables):
@@ -93,7 +102,8 @@ def main() -> int:
         and EXPECTED_TRIGGERS.issubset(triggers)
         and integrity == "ok"
         and len(fk_errors) == 0
-        and schema_version == 4
+        and schema_version == 5
+        and required_query_columns.issubset(query_columns)
     )
     print("\n" + "=" * 60)
     print("DATABASE STRUCTURE: " + ("PASSED" if passed else "NEEDS REVIEW"))
