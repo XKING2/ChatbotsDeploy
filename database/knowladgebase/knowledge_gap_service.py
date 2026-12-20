@@ -23,7 +23,7 @@ ACTIVE_STATUSES = (
 ERROR_STATUSES = {
     "search_error", "embedding_failed", "understanding_error",
     "normalization_error", "evidence_check_error", "llm_unavailable",
-    "error", "empty_question", "empty_query",
+    "error", "empty_question", "empty_query", "chatbot_error", "context_empty",
 }
 
 
@@ -150,7 +150,7 @@ def _selected_headings(result: dict[str, Any], retrieval: dict[str, Any]) -> lis
         if isinstance(item, dict):
             output.append({
                 "heading_id": item.get("heading_id"),
-                "heading": item.get("heading") or item.get("name"),
+                "heading": sanitize_question(str(item.get("heading") or item.get("name") or ""))[:300] or None,
             })
         elif item:
             output.append({"heading": str(item)})
@@ -185,10 +185,10 @@ def _chunk_snapshots(retrieval: dict[str, Any], *, limit: int = 8) -> list[dict[
         snapshots.append({
             "chunk_id": chunk_id or None,
             "heading_id": item.get("heading_id"),
-            "heading": item.get("heading"),
+            "heading": sanitize_question(str(item.get("heading") or ""))[:300] or None,
             "subheading_id": item.get("subheading_id"),
-            "subheading": item.get("subheading"),
-            "source": item.get("source") or item.get("document"),
+            "subheading": sanitize_question(str(item.get("subheading") or ""))[:300] or None,
+            "source": sanitize_question(str(item.get("source") or ""))[:300] or None,
             "page_start": item.get("page_start", item.get("page")),
             "page_end": item.get("page_end"),
             "chunk_index": item.get("chunk_index"),
@@ -209,7 +209,7 @@ def _candidate_type(
     if domain_status == "OUT_OF_DOMAIN":
         return None
     if domain_status == "UNCERTAIN":
-        return "DOMAIN_REVIEW"
+        return None if retrieval_status in ERROR_STATUSES else "DOMAIN_REVIEW"
     verification = retrieval.get("evidence_verification") or {}
     if not isinstance(verification, dict):
         verification = {}
@@ -302,9 +302,7 @@ class KnowledgeGapService:
             "response_status": retrieval_status,
             "response_found": bool(result.get("found")),
             "query_scope": result.get("query_scope") or retrieval.get("query_scope"),
-            "domain_status_source": (
-                (retrieval.get("query_plan") or {}).get("domain_status_source")
-            ),
+            "domain_status_source": sanitize_question(str(plan.get("domain_status_source") or ""))[:120] or None,
             "candidate_diagnostics": _safe_candidate_metrics(retrieval.get("candidate_diagnostics")),
             "retrieved_chunk_count": len(chunk_snapshots),
             "llm_generation_called": bool(result.get("llm_generation_called")),
@@ -351,7 +349,7 @@ class KnowledgeGapService:
                     else:
                         candidate_id = f"GAP-{uuid.uuid4().hex}"
                         topic_hint = (
-                            headings[0].get("heading") if headings else None
+                            sanitize_question(str(headings[0].get("heading") or ""))[:300] or None if headings else None
                         )
                         conn.execute(
                             """INSERT INTO knowledge_gap_candidates (
