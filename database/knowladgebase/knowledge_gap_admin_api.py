@@ -308,13 +308,13 @@ def review_candidate(gap_id: str):
             conn.execute(
                 """UPDATE knowledge_gap_candidates
                    SET status=?, gap_type=?, review_notes=?,
-                       resolution_type=COALESCE(?, resolution_type),
-                       resolved_at=CASE WHEN ?='RESOLVED' THEN ? ELSE resolved_at END,
+                       resolution_type=CASE WHEN ?='RESOLVED' THEN COALESCE(?, resolution_type) ELSE NULL END,
+                       resolved_at=CASE WHEN ?='RESOLVED' THEN ? ELSE NULL END,
                        assigned_to_id=?, assigned_to_name=?, updated_at=?
                    WHERE gap_id=?""",
                 (
                     new_status, new_type, notes or current["review_notes"],
-                    resolution_type, new_status, now,
+                    new_status, resolution_type, new_status, now,
                     assigned_id, assigned_name, now, gap_id,
                 ),
             )
@@ -335,16 +335,23 @@ def review_candidate(gap_id: str):
                 conn,
                 actor_id=actor.actor_id, actor_name=actor.name, actor_type="ADMIN",
                 action="UPDATE", entity_type="knowledge_gap_candidates",
-                entity_id=gap_id, changed_fields=["status", "gap_type", "review_notes", "resolution_type"],
+                entity_id=gap_id, changed_fields=[
+                    "status", "gap_type", "review_notes", "resolution_type",
+                    "assigned_to_id", "assigned_to_name",
+                ],
                 old_values={
                     "status": old_status, "gap_type": current["gap_type"],
                     "review_notes": current["review_notes"],
                     "resolution_type": current["resolution_type"],
+                    "assigned_to_id": current["assigned_to_id"],
+                    "assigned_to_name": current["assigned_to_name"],
                 },
                 new_values={
                     "status": new_status, "gap_type": new_type,
                     "review_notes": updated["review_notes"],
                     "resolution_type": updated["resolution_type"],
+                    "assigned_to_id": updated["assigned_to_id"],
+                    "assigned_to_name": updated["assigned_to_name"],
                 },
                 description=f"Admin meninjau kandidat Knowledge Gap {gap_id}: {old_status} -> {new_status}.",
             )
@@ -438,13 +445,13 @@ def upload_staged_document():
         try:
             duplicate = conn.execute(
                 """SELECT staging_id, status FROM document_upload_staging
-                   WHERE file_sha256=? AND status='PENDING_REVIEW' LIMIT 1""",
+                   WHERE file_sha256=? AND status IN ('PENDING_REVIEW','APPLYING','APPLIED') LIMIT 1""",
                 (digest,),
             ).fetchone()
             if duplicate:
                 target_path.unlink(missing_ok=True)
                 return _error(
-                    f"PDF yang sama sudah menunggu review (ID {duplicate['staging_id']}).",
+                    f"PDF dengan hash sama sudah tercatat (ID {duplicate['staging_id']}, status {duplicate['status']}).",
                     409,
                 )
             with transaction(conn):
