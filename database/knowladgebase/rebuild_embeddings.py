@@ -203,7 +203,7 @@ def discover_missing_jobs(
                 for item in conn.execute(
                     """SELECT alias_text FROM aliases
                        WHERE heading_id=? AND alias_scope='HEADING'
-                       ORDER BY alias_text COLLATE NOCASE""",
+                       ORDER BY display_order, alias_id""",
                     (heading_id,),
                 ).fetchall()
             ]
@@ -283,7 +283,7 @@ def discover_missing_jobs(
                        WHERE ds.subheading_id=a.subheading_id AND dh.document_id=?
                    ))
                )
-               ORDER BY a.alias_scope, a.alias_text COLLATE NOCASE""",
+               ORDER BY a.alias_scope, a.heading_id, a.subheading_id, a.display_order, a.alias_id""",
             (document_id, document_id),
         ).fetchall()
 

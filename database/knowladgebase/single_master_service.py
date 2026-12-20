@@ -14,7 +14,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from .knowledge_base_db import connect
+from .knowledge_base_db import connect, initialize_database
 from .ingestion_service import SQLiteKnowledgeBaseIngestionService, _normal, _stable_id
 from .knowledge_base_repository import AuditActor
 from .console_report import ConsoleReporter
@@ -336,6 +336,9 @@ class SingleMasterDocumentService(SQLiteKnowledgeBaseIngestionService):
             raise error
         actor.validate()
 
+        # Ensure schema V3 and an automatic pre-migration backup before
+        # reading aliases, whose order is now persisted in display_order.
+        initialize_database(self.db_path)
         master = self._master_document()
         upload_hash, upload_size = self._file_sha256(source)
         batch_id = f"BATCH-PARTIAL-{uuid.uuid4().hex}"
