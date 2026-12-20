@@ -510,7 +510,7 @@ CREATE TABLE IF NOT EXISTS document_upload_staging (
     file_sha256          TEXT NOT NULL,
     file_size_bytes      INTEGER NOT NULL CHECK (file_size_bytes > 0),
     status               TEXT NOT NULL DEFAULT 'PENDING_REVIEW'
-                         CHECK (status IN ('PENDING_REVIEW', 'APPLIED', 'REJECTED', 'FAILED')),
+                         CHECK (status IN ('PENDING_REVIEW', 'APPLYING', 'APPLIED', 'REJECTED', 'FAILED')),
     uploaded_by_id       TEXT,
     uploaded_by_name     TEXT NOT NULL,
     reviewed_by_id       TEXT,
