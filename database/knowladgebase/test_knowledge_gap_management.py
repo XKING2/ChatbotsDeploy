@@ -173,7 +173,15 @@ class KnowledgeGapManagementTests(unittest.TestCase):
                     "score": 0.91,
                     "content": "Pemohon wajib menyiapkan dokumen A.",
                 }],
-                "raw_results": [],
+                "raw_results": [{
+                    "type": "chunk",
+                    "id": "RAW-001",
+                    "heading": "Layanan",
+                    "subheading": "Persyaratan",
+                    "source": "SOP.pdf",
+                    "score": 0.83,
+                    "content": "Kandidat semantic yang belum dipilih.",
+                }],
                 "candidate_diagnostics": {"semantic_search_candidate_count": 1},
             },
         }
@@ -210,6 +218,11 @@ class KnowledgeGapManagementTests(unittest.TestCase):
         self.assertEqual(snapshot["selected_chunk_count"], 1)
         self.assertEqual(snapshot["selected_chunks"][0]["chunk_id"], "CHK-001")
         self.assertEqual(snapshot["selected_chunks"][0]["score"], 0.91)
+        self.assertEqual(snapshot["raw_candidate_chunks"][0]["chunk_id"], "RAW-001")
+        self.assertNotEqual(
+            snapshot["selected_chunks"][0]["chunk_id"],
+            snapshot["raw_candidate_chunks"][0]["chunk_id"],
+        )
 
     def test_common_personal_identifiers_are_redacted_before_logging(self):
         question = (
