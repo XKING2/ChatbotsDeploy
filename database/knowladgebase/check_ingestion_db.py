@@ -14,7 +14,9 @@ EXPECTED_TABLES = {
     "documents", "headings", "document_headings", "subheadings",
     "document_subheadings", "chunks", "chunk_embeddings", "aliases",
     "heading_embeddings", "subheading_embeddings", "alias_embeddings",
-    "ingestion_batches", "audit_logs",
+    "ingestion_batches", "audit_logs", "query_logs",
+    "knowledge_gap_candidates", "knowledge_gap_evidence",
+    "knowledge_gap_reviews", "document_upload_staging",
 }
 
 
@@ -52,7 +54,7 @@ def main() -> int:
             count = conn.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
             print(f"  {table}: {count}")
 
-    passed = EXPECTED_TABLES.issubset(tables) and version == 2 and integrity == "ok" and not fk_errors
+    passed = EXPECTED_TABLES.issubset(tables) and version == 4 and integrity == "ok" and not fk_errors
     print("\n" + "=" * 64)
     print("DATABASE CHECK: " + ("PASSED" if passed else "NEEDS REVIEW"))
     print("=" * 64)
