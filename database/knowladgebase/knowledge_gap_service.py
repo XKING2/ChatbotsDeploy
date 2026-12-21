@@ -203,7 +203,7 @@ def _chunk_snapshots(
             "page_end": item.get("page_end"),
             "chunk_index": item.get("chunk_index"),
             "score": item.get("score"),
-            "excerpt": sanitize_question(str(content))[:700],
+            "excerpt": sanitize_question(str(content))[:2000],
         })
         if len(snapshots) >= limit:
             break
@@ -362,10 +362,22 @@ class KnowledgeGapService:
             best_candidate = {}
         raw_results = retrieval.get("raw_results") or []
         selected_results = retrieval.get("relevant_chunks") or []
+        evaluation_contexts = result.get("evaluation_contexts") or []
+        if not isinstance(evaluation_contexts, list):
+            evaluation_contexts = []
+        evaluation_context_snapshots = [
+            sanitize_question(str(item))[:4000]
+            for item in evaluation_contexts[:20]
+            if str(item or "").strip()
+        ]
         retrieval_snapshot = {
             "retrieval_status": retrieval_status,
             "query_scope": result.get("query_scope") or retrieval.get("query_scope"),
             "retrieval_found": bool(retrieval.get("found", result.get("found"))),
+            # Exact formatted context supplied to the answer-generation prompt.
+            "llm_context": sanitize_question(str(result.get("context") or ""))[:40000] or None,
+            # Raw context items returned by evaluation=True, excluding heading catalog.
+            "evaluation_contexts": evaluation_context_snapshots,
             "selected_chunk_count": len([
                 item for item in selected_results
                 if isinstance(item, dict) and item.get("type") == "chunk"
