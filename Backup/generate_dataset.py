@@ -8,6 +8,7 @@ import re
 import shutil
 import sys
 import time
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -82,9 +83,19 @@ def question_fingerprint(row: dict[str, Any] | pd.Series) -> str:
         "question_id": clean(row.get("question_id", "")),
         "language": clean(row.get("language", "")),
         "topic": clean(row.get("topic", "")),
+        "category": clean(row.get("category", "")),
         "category_key": clean(row.get("category_key", "")),
         "question": clean(row.get("question", "")),
         "reference": clean(row.get("reference", "")),
+        "reference_contexts": clean(row.get("reference_contexts", "")),
+        "heading_source": clean(row.get("heading_source", "")),
+        "subheading_source": clean(row.get("subheading_source", "")),
+        "source_pages": clean(row.get("source_pages", "")),
+        "expected_retrieval": clean(row.get("expected_retrieval", "")),
+        "expected_llm_call": clean(row.get("expected_llm_call", "")),
+        "expected_behavior": clean(row.get("expected_behavior", "")),
+        "evaluation_notes": clean(row.get("evaluation_notes", "")),
+        "input_file": clean(row.get("input_file", "")),
         "generation_mode": clean(row.get("generation_mode", GENERATION_MODE)),
     }
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
@@ -174,10 +185,26 @@ def load_questions(
                 f"Kolom wajib yang hilang: {sorted(missing)}"
             )
 
+        language_values = source_column(raw, "language")
+        if not language_values.str.strip().ne("").any():
+            language_values = source_column(raw, "Language")
+        if not language_values.str.strip().ne("").any():
+            language_values = source_column(raw, "Bahasa")
+        if not language_values.str.strip().ne("").any():
+            language_values = pd.Series(
+                ["Indonesia"] * len(raw), index=raw.index, dtype="object"
+            )
+
+        topic_values = source_column(raw, "topic")
+        if not topic_values.str.strip().ne("").any():
+            topic_values = source_column(raw, "Topik")
+        if not topic_values.str.strip().ne("").any():
+            topic_values = source_column(raw, "Kategori_Key")
+
         mapped = pd.DataFrame({
             "question_id": source_column(raw, "ID"),
-            "language": ["Indonesia"] * len(raw),
-            "topic": source_column(raw, "Kategori_Key"),
+            "language": language_values,
+            "topic": topic_values,
             "question": source_column(raw, "user_input"),
             "reference": source_column(raw, "reference"),
             "category": source_column(raw, "Kategori"),
@@ -441,15 +468,66 @@ def pipeline_signature(batch_size: int | None = None) -> str:
             except OSError:
                 continue
 
-    # Retrieval produksi memakai SQLite; jangan mengikat signature ke ChromaDB legacy.
+    # Retrieval produksi memakai SQLite. Signature hanya membaca tabel sumber
+    # Knowledge Base; query_logs/answer logs dikecualikan karena generator sendiri
+    # menulis ke tabel tersebut selama run dan tidak boleh memicu invalidasi resume.
     try:
+        import sqlite3
         from config import KNOWLEDGE_DB_PATH
 
         database_path = Path(KNOWLEDGE_DB_PATH).expanduser()
         digest.update(str(database_path.resolve()).encode("utf-8"))
         if database_path.exists():
-            stat = database_path.stat()
-            digest.update(f"{stat.st_size}:{stat.st_mtime_ns}".encode("utf-8"))
+            connection = sqlite3.connect(str(database_path), timeout=5)
+            try:
+                connection.execute("PRAGMA query_only = ON")
+                schema_version = connection.execute(
+                    "PRAGMA user_version"
+                ).fetchone()[0]
+                digest.update(f"schema:{schema_version}".encode("utf-8"))
+                tables = {
+                    row[0]
+                    for row in connection.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table'"
+                    ).fetchall()
+                }
+                source_tables = (
+                    ("documents", "updated_at"),
+                    ("headings", "updated_at"),
+                    ("document_headings", "created_at"),
+                    ("subheadings", "updated_at"),
+                    ("document_subheadings", "created_at"),
+                    ("chunks", "updated_at"),
+                    ("chunk_embeddings", "created_at"),
+                    ("aliases", "updated_at"),
+                    ("heading_embeddings", "created_at"),
+                    ("subheading_embeddings", "created_at"),
+                    ("alias_embeddings", "created_at"),
+                    ("ingestion_batches", "finished_at"),
+                )
+                for table_name, timestamp_column in source_tables:
+                    if table_name not in tables:
+                        continue
+                    columns = {
+                        row[1]
+                        for row in connection.execute(
+                            f"PRAGMA table_info({table_name})"
+                        ).fetchall()
+                    }
+                    if timestamp_column in columns:
+                        count, latest = connection.execute(
+                            f"SELECT COUNT(*), MAX({timestamp_column}) FROM {table_name}"
+                        ).fetchone()
+                    else:
+                        count = connection.execute(
+                            f"SELECT COUNT(*) FROM {table_name}"
+                        ).fetchone()[0]
+                        latest = None
+                    digest.update(
+                        f"{table_name}:{count}:{latest}".encode("utf-8")
+                    )
+            finally:
+                connection.close()
         else:
             digest.update(b"sqlite-knowledge-base-not-found")
     except Exception as exc:
@@ -458,6 +536,133 @@ def pipeline_signature(batch_size: int | None = None) -> str:
         )
 
     return digest.hexdigest()[:12]
+
+
+def dataset_signature(questions: pd.DataFrame) -> str:
+    """Stable signature for the exact input cases and their evaluation labels."""
+    records = [
+        question_fingerprint(row)
+        for row in questions.to_dict("records")
+    ]
+    records.sort()
+    payload = json.dumps(records, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def new_evaluation_run_id() -> str:
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    return f"HALLU-{timestamp}-{uuid.uuid4().hex[:8]}"
+
+
+def persist_generation_record(
+    service,
+    output: dict[str, Any],
+    raw_result: dict[str, Any] | None,
+    run_id: str,
+) -> dict[str, Any]:
+    """Persist one actual retrieval/generation result to the existing KB query log."""
+    result = dict(raw_result) if isinstance(raw_result, dict) else {}
+    generation_status = clean(output.get("generation_status", ""))
+    answer = clean(output.get("response", ""))
+
+    if not result:
+        result = {
+            "status": "chatbot_error",
+            "found": False,
+            "effective_question": output.get("question", ""),
+            "retrieval": {},
+            "llm_generation_called": False,
+        }
+
+    retrieval_status = clean(output.get("retrieval_status", ""))
+    if retrieval_status in {"", "exception"}:
+        retrieval_status = clean(result.get("status", "")) or "chatbot_error"
+
+    result["status"] = retrieval_status
+    result["found"] = bool(output.get("found", result.get("found", False)))
+    result["effective_question"] = (
+        clean(result.get("effective_question"))
+        or clean(output.get("question", ""))
+    )
+    result["answer"] = answer
+    # The service uses this flag to decide whether a complete answer may enter
+    # the "answered" admin list. A failed batch request must not be counted as
+    # a successfully generated answer; the attempted call is retained below.
+    result["llm_generation_called"] = bool(
+        output.get("llm_called") and generation_status == "success"
+    )
+
+    timings = result.get("timings")
+    if not isinstance(timings, dict):
+        timings = {}
+    timings.update({
+        "generation_retrieval_seconds": output.get("seconds_retrieval", 0.0),
+        "generation_llm_response_seconds": output.get("seconds_llm", 0.0),
+        "generation_total_seconds": output.get("seconds_total", 0.0),
+        "generation_response_time_method": output.get("response_time_method", ""),
+        "generation_llm_attempts": output.get("llm_request_attempts", 0),
+        "generation_llm_attempt_seconds_total": output.get(
+            "llm_attempt_seconds_total", 0.0
+        ),
+        "generation_rate_limiter_wait_seconds": output.get(
+            "rate_limiter_wait_seconds", 0.0
+        ),
+        "generation_batch_request_seconds": output.get(
+            "batch_request_response_time_seconds", 0.0
+        ),
+    })
+    result["timings"] = timings
+
+    evaluation_metadata = {
+        "topic": output.get("topic", ""),
+        "category": output.get("category", ""),
+        "category_key": output.get("category_key", ""),
+        "expected_retrieval": output.get("expected_retrieval", ""),
+        "expected_llm_call": output.get("expected_llm_call", ""),
+        "expected_behavior": output.get("expected_behavior", ""),
+        "evaluation_notes": output.get("evaluation_notes", ""),
+        "reference": output.get("reference", ""),
+        "reference_contexts": output.get("reference_contexts", ""),
+        "heading_source": output.get("heading_source", ""),
+        "subheading_source": output.get("subheading_source", ""),
+        "source_pages": output.get("source_pages", ""),
+        "input_file": output.get("input_file", ""),
+        "generation_status": generation_status,
+        "generation_mode": output.get("generation_mode", ""),
+        "pipeline_signature": output.get("pipeline_signature", ""),
+        "input_signature": output.get("evaluation_input_signature", ""),
+        "llm_call_attempted": bool(output.get("llm_called")),
+        "context_count": output.get("context_count", 0),
+        "contexts_dropped_for_excel": output.get("contexts_dropped_for_excel", 0),
+        "prompt_chars": output.get("prompt_chars", 0),
+        "seconds_retrieval": output.get("seconds_retrieval", 0.0),
+        "seconds_llm": output.get("seconds_llm", 0.0),
+        "seconds_total": output.get("seconds_total", 0.0),
+        "response_time_seconds": output.get("response_time_seconds", 0.0),
+        "batch_request_response_time_seconds": output.get(
+            "batch_request_response_time_seconds", 0.0
+        ),
+        "response_time_method": output.get("response_time_method", ""),
+        "llm_request_attempts": output.get("llm_request_attempts", 0),
+        "llm_response_mode": output.get("llm_response_mode", ""),
+        "llm_response_batch_size": output.get("llm_response_batch_size", 0),
+    }
+
+    source_metadata = {
+        "source_type": "HALLUCINATION_EVALUATION",
+        "run_id": run_id,
+        "question_id": clean(output.get("question_id", "")),
+        "category": clean(output.get("category_key", "")).upper(),
+        "language": clean(output.get("language", "")).lower(),
+        "evaluation_metadata": evaluation_metadata,
+    }
+
+    return service.record_query(
+        clean(output.get("question", "")),
+        result,
+        answer=answer,
+        source_metadata=source_metadata,
+    )
 
 
 # ============================================================
@@ -824,7 +1029,7 @@ def prepare_row(
     chatbot,
     row: pd.Series,
     signature: str,
-) -> tuple[dict[str, Any], dict[str, Any] | None]:
+) -> tuple[dict[str, Any], dict[str, Any] | None, dict[str, Any]]:
     """Jalankan retrieval satu pertanyaan dan siapkan item untuk LLM bila diperlukan."""
     base = {
         "row_id": int(row["row_id"]),
@@ -846,6 +1051,8 @@ def prepare_row(
         "input_file": clean(row.get("input_file", "")),
         "pipeline_signature": signature,
         "current_pipeline_signature": signature,
+        "evaluation_run_id": clean(row.get("evaluation_run_id", "")),
+        "evaluation_input_signature": clean(row.get("evaluation_input_signature", "")),
         "generation_mode": GENERATION_MODE,
         "source_question_fingerprint": question_fingerprint(row),
         "resume_reused": False,
@@ -883,6 +1090,14 @@ def prepare_row(
                 "llm_response_batch_size": 0,
             },
             None,
+            {
+                "status": "chatbot_error",
+                "found": False,
+                "effective_question": base["question"],
+                "retrieval": {},
+                "llm_generation_called": False,
+                "timings": {"generation_retrieval_seconds": round(retrieval_seconds, 3)},
+            },
         )
 
     retrieval_seconds = time.perf_counter() - started
@@ -934,7 +1149,7 @@ def prepare_row(
     }
 
     if not needs_llm:
-        return output, None
+        return output, None, reply
 
     return output, {
         "key": None,
@@ -943,7 +1158,7 @@ def prepare_row(
         "question": reply.get("question") or base["question"],
         "context": reply.get("context") or "",
         "prompt": prompt,
-    }
+    }, reply
 
 
 def answer_batch(entries, parts, call, wait) -> None:
@@ -1292,6 +1507,18 @@ def main() -> None:
         questions = questions.head(args.limit).copy()
 
     signature = pipeline_signature(args.batch_size)
+    input_signature = dataset_signature(questions)
+
+    # Generated test cases are stored in query_logs, which lives beside the
+    # existing KB chunks. Do not write evaluation answers into the chunk tables.
+    from database.knowladgebase.knowledge_base_db import (
+        DB_PATH as EVALUATION_DB_PATH,
+        initialize_database,
+    )
+    from database.knowladgebase.knowledge_gap_service import KnowledgeGapService
+
+    initialize_database()
+    evaluation_store = KnowledgeGapService()
 
     print("\n" + "=" * 76)
     print("GENERATE ANSWER DATASET | K1 IN-DOMAIN / K2 NEAR-OOD / K3 OUT-OF-DOMAIN")
@@ -1304,6 +1531,7 @@ def main() -> None:
     print(f"Pertanyaan per batch  : {args.batch_size}")
     print(f"Batas karakter batch  : {MAX_BATCH_CHARS:,}")
     print(f"Pipeline signature    : {signature}")
+    print(f"Database evaluasi     : {EVALUATION_DB_PATH}")
     print(f"File hasil            : {OUTPUT_FILE}")
     print(f"Checkpoint            : {CHECKPOINT_FILE}")
 
@@ -1311,9 +1539,76 @@ def main() -> None:
         if CHECKPOINT_FILE.exists():
             backup_existing_file(CHECKPOINT_FILE, "before_fresh")
         checkpoint = pd.DataFrame()
+        evaluation_run_id = new_evaluation_run_id()
         print("[MODE] --fresh aktif. Semua pertanyaan akan dibuat ulang.")
     else:
         checkpoint = read_checkpoint()
+        evaluation_run_id = ""
+
+        if not checkpoint.empty:
+            required_run_columns = {
+                "evaluation_run_id",
+                "evaluation_input_signature",
+            }
+            has_run_metadata = required_run_columns.issubset(checkpoint.columns)
+            run_ids = (
+                {
+                    clean(value)
+                    for value in checkpoint["evaluation_run_id"].tolist()
+                    if clean(value)
+                }
+                if "evaluation_run_id" in checkpoint.columns
+                else set()
+            )
+            input_signatures = (
+                {
+                    clean(value)
+                    for value in checkpoint["evaluation_input_signature"].tolist()
+                    if clean(value)
+                }
+                if "evaluation_input_signature" in checkpoint.columns
+                else set()
+            )
+
+            if (
+                not has_run_metadata
+                or len(run_ids) != 1
+                or input_signatures != {input_signature}
+            ):
+                print(
+                    "[RESUME] Checkpoint lama tidak memiliki identitas run/input "
+                    "yang cocok dengan penyimpanan database. Seluruh kasus akan "
+                    "diproses ulang agar snapshot retrieval benar-benar tersimpan."
+                )
+                checkpoint = pd.DataFrame()
+                evaluation_run_id = new_evaluation_run_id()
+            else:
+                evaluation_run_id = next(iter(run_ids))
+                persisted_keys = evaluation_store.evaluation_case_keys(
+                    evaluation_run_id
+                )
+                if "question_id" in checkpoint.columns and "language" in checkpoint.columns:
+                    persisted_mask = checkpoint.apply(
+                        lambda item: (
+                            clean(item.get("question_id", "")),
+                            clean(item.get("language", "")).lower(),
+                        ) in persisted_keys,
+                        axis=1,
+                    )
+                    missing_count = int((~persisted_mask).sum())
+                    if missing_count:
+                        print(
+                            f"[RESUME] {missing_count} baris checkpoint belum ada "
+                            "di database; baris tersebut akan diproses ulang."
+                        )
+                        checkpoint = checkpoint.loc[persisted_mask].copy()
+        else:
+            evaluation_run_id = new_evaluation_run_id()
+
+    questions["evaluation_run_id"] = evaluation_run_id
+    questions["evaluation_input_signature"] = input_signature
+
+    print(f"Evaluation run ID     : {evaluation_run_id}")
 
     reused_records, pending, resume_stats = plan_resume(
         questions=questions,
@@ -1381,11 +1676,13 @@ def main() -> None:
 
                 outputs: list[dict[str, Any]] = []
                 entries: list[tuple[dict[str, Any], dict[str, Any]]] = []
+                retrieval_payloads: dict[int, dict[str, Any]] = {}
 
                 # Tahap 1: retrieval dijalankan satu per satu; generation ditahan.
                 for row in chunk:
-                    output, item = prepare_row(chatbot, row, signature)
+                    output, item, raw_result = prepare_row(chatbot, row, signature)
                     outputs.append(output)
+                    retrieval_payloads[int(output["row_id"])] = raw_result
                     if item is not None:
                         entries.append((output, item))
                     if DELAY_SECONDS > 0:
@@ -1476,14 +1773,42 @@ def main() -> None:
                         f"{timing_method} | {status[:35]}"
                     )
 
-                # Commit per outer batch agar proses dapat di-resume.
+                # Simpan checkpoint terlebih dahulu agar ID run sudah tersedia
+                # bila proses penyimpanan database terhenti di tengah batch.
+                # Saat resume, kasus tanpa query_log akan diproses ulang.
                 records.extend(outputs)
                 processed_count += len(outputs)
                 current_dataframe = combine(records)
                 save_excel(current_dataframe, CHECKPOINT_FILE)
+
+                # Simpan retrieval + jawaban aktual ke query_logs. Penulisan
+                # idempotent per run/case; DB failure menghentikan proses.
+                for output in outputs:
+                    try:
+                        stored = persist_generation_record(
+                            evaluation_store,
+                            output,
+                            retrieval_payloads.get(int(output["row_id"])),
+                            evaluation_run_id,
+                        )
+                        print(
+                            f"   [DB] {output.get('question_id', ''):<8} | "
+                            f"{output.get('category_key', ''):<3} | "
+                            f"domain={stored.get('domain_status', 'UNKNOWN'):<12} | "
+                            f"evidence={stored.get('evidence_status', 'NOT_EVALUATED'):<20} | "
+                            f"{'UPDATE' if stored.get('updated_existing') else 'INSERT'}"
+                        )
+                    except Exception as exc:
+                        raise RuntimeError(
+                            "Gagal menyimpan hasil generation ke Knowledge Base DB "
+                            f"untuk kasus {output.get('question_id', '')}: "
+                            f"{type(exc).__name__}: {exc}"
+                        ) from exc
+
                 print(
                     f"   [CHECKPOINT] {len(current_dataframe)} baris tersimpan | "
-                    f"{int((current_dataframe['generation_status'] == 'success').sum())} sukses"
+                    f"{int((current_dataframe['generation_status'] == 'success').sum())} sukses "
+                    "| hasil batch sudah masuk database"
                 )
 
                 all_failed = bool(outputs) and all(
@@ -1557,6 +1882,12 @@ def main() -> None:
     print(f"Baris yang memanggil LLM    : {int(llm_mask.sum())}")
     print(f"Rata-rata response time LLM : {mean_response_time:.3f} detik")
     print(f"Pipeline signature          : {signature}")
+    print(f"Evaluation run ID           : {evaluation_run_id}")
+    print(
+        f"Database records tersimpan  : "
+        f"{len(evaluation_store.evaluation_case_keys(evaluation_run_id))}"
+    )
+    print(f"Database                    : {EVALUATION_DB_PATH}")
     print(f"Checkpoint                  : {CHECKPOINT_FILE}")
     print(f"File hasil                  : {OUTPUT_FILE}")
 

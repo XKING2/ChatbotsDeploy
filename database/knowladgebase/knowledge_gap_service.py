@@ -203,7 +203,7 @@ def _chunk_snapshots(
             "page_end": item.get("page_end"),
             "chunk_index": item.get("chunk_index"),
             "score": item.get("score"),
-            "excerpt": sanitize_question(str(content))[:700],
+            "excerpt": sanitize_question(str(content))[:2000],
         })
         if len(snapshots) >= limit:
             break
@@ -258,6 +258,28 @@ class KnowledgeGapService:
 
     def __init__(self, db_path: str | Path | None = None):
         self.db_path = Path(db_path or DB_PATH).expanduser()
+
+    def evaluation_case_keys(self, run_id: str) -> set[tuple[str, str]]:
+        """Return already-persisted evaluation case IDs for a generation run."""
+        run_id = str(run_id or "").strip()
+        if not run_id:
+            return set()
+        conn = connect(self.db_path)
+        try:
+            rows = conn.execute(
+                """SELECT source_case_id, COALESCE(source_language, '')
+                   FROM query_logs
+                   WHERE source_type='HALLUCINATION_EVALUATION'
+                     AND source_run_id=?""",
+                (run_id,),
+            ).fetchall()
+            return {
+                (str(row["source_case_id"] or ""), str(row[1] or "").lower())
+                for row in rows
+                if row["source_case_id"]
+            }
+        finally:
+            conn.close()
 
     def record_query(
         self,
@@ -340,10 +362,22 @@ class KnowledgeGapService:
             best_candidate = {}
         raw_results = retrieval.get("raw_results") or []
         selected_results = retrieval.get("relevant_chunks") or []
+        evaluation_contexts = result.get("evaluation_contexts") or []
+        if not isinstance(evaluation_contexts, list):
+            evaluation_contexts = []
+        evaluation_context_snapshots = [
+            sanitize_question(str(item))[:4000]
+            for item in evaluation_contexts[:20]
+            if str(item or "").strip()
+        ]
         retrieval_snapshot = {
             "retrieval_status": retrieval_status,
             "query_scope": result.get("query_scope") or retrieval.get("query_scope"),
             "retrieval_found": bool(retrieval.get("found", result.get("found"))),
+            # Exact formatted context supplied to the answer-generation prompt.
+            "llm_context": sanitize_question(str(result.get("context") or ""))[:40000] or None,
+            # Raw context items returned by evaluation=True, excluding heading catalog.
+            "evaluation_contexts": evaluation_context_snapshots,
             "selected_chunk_count": len([
                 item for item in selected_results
                 if isinstance(item, dict) and item.get("type") == "chunk"
@@ -383,6 +417,10 @@ class KnowledgeGapService:
             "timings": result.get("timings") or {},
             "answer_excerpt": sanitize_question(answer or result.get("answer") or "")[:500],
         }
+        if source_type == "HALLUCINATION_EVALUATION":
+            diagnostics["evaluation_metadata"] = _sanitize_payload(
+                source_metadata.get("evaluation_metadata") or {}
+            )
         response_mode = (
             "GENERATED" if bool(result.get("llm_generation_called"))
             else "ABSTAINED" if not bool(result.get("found"))
@@ -429,6 +467,36 @@ class KnowledgeGapService:
         conn = connect(self.db_path)
         try:
             with transaction(conn):
+                existing_query = None
+                if (
+                    source_type == "HALLUCINATION_EVALUATION"
+                    and source_run_id
+                    and source_case_id
+                ):
+                    existing_query = conn.execute(
+                        """SELECT query_log_id
+                           FROM query_logs
+                           WHERE source_type='HALLUCINATION_EVALUATION'
+                             AND source_run_id=?
+                             AND source_case_id=?
+                             AND COALESCE(source_language, '')=COALESCE(?, '')
+                           ORDER BY created_at DESC
+                           LIMIT 1""",
+                        (source_run_id, source_case_id, source_language),
+                    ).fetchone()
+                    if existing_query is not None:
+                        # A resumed/retried generation updates the same case
+                        # instead of creating duplicate history entries.
+                        query_log_id = str(existing_query["query_log_id"])
+                        conn.execute(
+                            "DELETE FROM question_review_queue WHERE query_log_id=?",
+                            (query_log_id,),
+                        )
+                        conn.execute(
+                            "DELETE FROM answered_questions WHERE query_log_id=?",
+                            (query_log_id,),
+                        )
+
                 candidate_id = None
                 if candidate_type:
                     existing = conn.execute(
@@ -486,7 +554,32 @@ class KnowledgeGapService:
                         source_language, selected_headings_json, supported_aspects_json,
                         unsupported_aspects_json, diagnostics_json, retrieval_snapshot_json,
                         created_at, answer_text
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(query_log_id) DO UPDATE SET
+                        question_text=excluded.question_text,
+                        normalized_question=excluded.normalized_question,
+                        effective_question=excluded.effective_question,
+                        session_hash=excluded.session_hash,
+                        domain_status=excluded.domain_status,
+                        domain_confidence=excluded.domain_confidence,
+                        evidence_status=excluded.evidence_status,
+                        retrieval_status=excluded.retrieval_status,
+                        query_scope=excluded.query_scope,
+                        response_mode=excluded.response_mode,
+                        response_found=excluded.response_found,
+                        candidate_id=excluded.candidate_id,
+                        source_type=excluded.source_type,
+                        source_run_id=excluded.source_run_id,
+                        source_case_id=excluded.source_case_id,
+                        source_category=excluded.source_category,
+                        source_language=excluded.source_language,
+                        selected_headings_json=excluded.selected_headings_json,
+                        supported_aspects_json=excluded.supported_aspects_json,
+                        unsupported_aspects_json=excluded.unsupported_aspects_json,
+                        diagnostics_json=excluded.diagnostics_json,
+                        retrieval_snapshot_json=excluded.retrieval_snapshot_json,
+                        created_at=excluded.created_at,
+                        answer_text=excluded.answer_text""",
                     (
                         query_log_id, safe_question, normalized,
                         sanitize_question(str(result.get("effective_question") or ""))[:4000] or None,
@@ -533,6 +626,7 @@ class KnowledgeGapService:
                 "source_type": source_type,
                 "source_run_id": source_run_id,
                 "source_case_id": source_case_id,
+                "updated_existing": existing_query is not None,
             }
         finally:
             conn.close()
