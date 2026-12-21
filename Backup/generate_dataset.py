@@ -1696,8 +1696,16 @@ def main() -> None:
                         f"{timing_method} | {status[:35]}"
                     )
 
-                # Simpan retrieval + jawaban aktual ke query_logs sebelum
-                # checkpoint dianggap selesai. Penulisan idempotent per run/case.
+                # Simpan checkpoint terlebih dahulu agar ID run sudah tersedia
+                # bila proses penyimpanan database terhenti di tengah batch.
+                # Saat resume, kasus tanpa query_log akan diproses ulang.
+                records.extend(outputs)
+                processed_count += len(outputs)
+                current_dataframe = combine(records)
+                save_excel(current_dataframe, CHECKPOINT_FILE)
+
+                # Simpan retrieval + jawaban aktual ke query_logs. Penulisan
+                # idempotent per run/case; DB failure menghentikan proses.
                 for output in outputs:
                     try:
                         stored = persist_generation_record(
@@ -1720,14 +1728,10 @@ def main() -> None:
                             f"{type(exc).__name__}: {exc}"
                         ) from exc
 
-                # Commit per outer batch agar proses dapat di-resume.
-                records.extend(outputs)
-                processed_count += len(outputs)
-                current_dataframe = combine(records)
-                save_excel(current_dataframe, CHECKPOINT_FILE)
                 print(
                     f"   [CHECKPOINT] {len(current_dataframe)} baris tersimpan | "
-                    f"{int((current_dataframe['generation_status'] == 'success').sum())} sukses"
+                    f"{int((current_dataframe['generation_status'] == 'success').sum())} sukses "
+                    "| hasil batch sudah masuk database"
                 )
 
                 all_failed = bool(outputs) and all(
