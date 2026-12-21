@@ -468,15 +468,66 @@ def pipeline_signature(batch_size: int | None = None) -> str:
             except OSError:
                 continue
 
-    # Retrieval produksi memakai SQLite; jangan mengikat signature ke ChromaDB legacy.
+    # Retrieval produksi memakai SQLite. Signature hanya membaca tabel sumber
+    # Knowledge Base; query_logs/answer logs dikecualikan karena generator sendiri
+    # menulis ke tabel tersebut selama run dan tidak boleh memicu invalidasi resume.
     try:
+        import sqlite3
         from config import KNOWLEDGE_DB_PATH
 
         database_path = Path(KNOWLEDGE_DB_PATH).expanduser()
         digest.update(str(database_path.resolve()).encode("utf-8"))
         if database_path.exists():
-            stat = database_path.stat()
-            digest.update(f"{stat.st_size}:{stat.st_mtime_ns}".encode("utf-8"))
+            connection = sqlite3.connect(str(database_path), timeout=5)
+            try:
+                connection.execute("PRAGMA query_only = ON")
+                schema_version = connection.execute(
+                    "PRAGMA user_version"
+                ).fetchone()[0]
+                digest.update(f"schema:{schema_version}".encode("utf-8"))
+                tables = {
+                    row[0]
+                    for row in connection.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table'"
+                    ).fetchall()
+                }
+                source_tables = (
+                    ("documents", "updated_at"),
+                    ("headings", "updated_at"),
+                    ("document_headings", "created_at"),
+                    ("subheadings", "updated_at"),
+                    ("document_subheadings", "created_at"),
+                    ("chunks", "updated_at"),
+                    ("chunk_embeddings", "created_at"),
+                    ("aliases", "updated_at"),
+                    ("heading_embeddings", "created_at"),
+                    ("subheading_embeddings", "created_at"),
+                    ("alias_embeddings", "created_at"),
+                    ("ingestion_batches", "finished_at"),
+                )
+                for table_name, timestamp_column in source_tables:
+                    if table_name not in tables:
+                        continue
+                    columns = {
+                        row[1]
+                        for row in connection.execute(
+                            f"PRAGMA table_info({table_name})"
+                        ).fetchall()
+                    }
+                    if timestamp_column in columns:
+                        count, latest = connection.execute(
+                            f"SELECT COUNT(*), MAX({timestamp_column}) FROM {table_name}"
+                        ).fetchone()
+                    else:
+                        count = connection.execute(
+                            f"SELECT COUNT(*) FROM {table_name}"
+                        ).fetchone()[0]
+                        latest = None
+                    digest.update(
+                        f"{table_name}:{count}:{latest}".encode("utf-8")
+                    )
+            finally:
+                connection.close()
         else:
             digest.update(b"sqlite-knowledge-base-not-found")
     except Exception as exc:
