@@ -29,7 +29,7 @@ jobs:
       - name: Install minimal runtime dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install numpy google-genai python-dotenv 'lingua-language-detector>=2.0.2'
+          python -m pip install numpy pandas google-genai python-dotenv 'lingua-language-detector>=2.0.2'
 
       - name: Compile application modules
         run: |
@@ -53,5 +53,6 @@ jobs:
             LLM.test_out_of_domain_response \
             database.knowladgebase.test_alias_display_order \
             database.knowladgebase.test_partial_update_service \
-            database.knowladgebase.test_knowledge_gap_management
+            database.knowladgebase.test_knowledge_gap_management \
+            Backup.test_generate_dataset_persistence
           python -m database.knowladgebase.test_knowledge_base_migration
