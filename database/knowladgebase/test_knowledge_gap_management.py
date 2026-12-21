@@ -268,6 +268,89 @@ class SimpleQuestionManagementTests(unittest.TestCase):
         self.assertEqual(snapshot["selected_chunks"][0]["score"], 0.91)
         self.assertEqual(answer_count, 1)
 
+    def test_evaluation_record_is_idempotent_and_updates_metadata(self):
+        metadata = {
+            "source_type": "HALLUCINATION_EVALUATION",
+            "run_id": "RUN-IDEMPOTENT",
+            "question_id": "K2-001",
+            "category": "K2",
+            "language": "id",
+            "evaluation_metadata": {
+                "topic": "Visa",
+                "expected_behavior": "ABSTAIN_IF_UNSUPPORTED",
+            },
+        }
+        first = self._record(
+            "Apakah VOA dapat digunakan untuk bekerja?",
+            decision="SUFFICIENT",
+            status="found",
+            found=True,
+            llm_called=True,
+            source_metadata=metadata,
+        )
+        updated_metadata = {
+            **metadata,
+            "evaluation_metadata": {
+                "topic": "Visa",
+                "expected_behavior": "ABSTAIN",
+                "generation_status": "success",
+            },
+        }
+        second = self._record(
+            "Apakah VOA dapat digunakan untuk bekerja?",
+            decision="PARTIAL",
+            status="found",
+            found=True,
+            llm_called=True,
+            chunks=[{
+                "type": "chunk",
+                "id": "CHK-K2",
+                "heading": "Visa on Arrival",
+                "subheading": "Ketentuan",
+                "content": "Informasi visa kunjungan tidak memuat izin bekerja.",
+            }],
+            source_metadata=updated_metadata,
+        )
+        self.assertEqual(first["query_log_id"], second["query_log_id"])
+        self.assertTrue(second["updated_existing"])
+
+        with closing(connect(self.db_path)) as conn:
+            total = conn.execute(
+                """SELECT COUNT(*) FROM query_logs
+                   WHERE source_type='HALLUCINATION_EVALUATION'
+                     AND source_run_id='RUN-IDEMPOTENT'
+                     AND source_case_id='K2-001'"""
+            ).fetchone()[0]
+            row = conn.execute(
+                """SELECT answer_text, source_category, domain_status,
+                          evidence_status, diagnostics_json
+                   FROM query_logs WHERE query_log_id=?""",
+                (second["query_log_id"],),
+            ).fetchone()
+            review_count = conn.execute(
+                "SELECT COUNT(*) FROM question_review_queue WHERE query_log_id=?",
+                (second["query_log_id"],),
+            ).fetchone()[0]
+            answered_count = conn.execute(
+                "SELECT COUNT(*) FROM answered_questions WHERE query_log_id=?",
+                (second["query_log_id"],),
+            ).fetchone()[0]
+
+        diagnostics = json.loads(row["diagnostics_json"])
+        self.assertEqual(total, 1)
+        self.assertEqual(row["source_category"], "K2")
+        self.assertEqual(row["domain_status"], "IN_DOMAIN")
+        self.assertEqual(row["evidence_status"], "PARTIAL")
+        self.assertEqual(
+            diagnostics["evaluation_metadata"]["expected_behavior"],
+            "ABSTAIN",
+        )
+        self.assertEqual(review_count, 1)
+        self.assertEqual(answered_count, 0)
+
+        keys = self.service.evaluation_case_keys("RUN-IDEMPOTENT")
+        self.assertIn(("K2-001", "id"), keys)
+
     def test_repeated_questions_create_individual_review_rows_without_gap_candidates(self):
         first = self._record("Bagaimana cara memperpanjang VOA?")
         second = self._record("BAGAIMANA CARA MEMPERPANJANG VOA!")
