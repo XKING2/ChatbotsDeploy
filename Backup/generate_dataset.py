@@ -83,9 +83,19 @@ def question_fingerprint(row: dict[str, Any] | pd.Series) -> str:
         "question_id": clean(row.get("question_id", "")),
         "language": clean(row.get("language", "")),
         "topic": clean(row.get("topic", "")),
+        "category": clean(row.get("category", "")),
         "category_key": clean(row.get("category_key", "")),
         "question": clean(row.get("question", "")),
         "reference": clean(row.get("reference", "")),
+        "reference_contexts": clean(row.get("reference_contexts", "")),
+        "heading_source": clean(row.get("heading_source", "")),
+        "subheading_source": clean(row.get("subheading_source", "")),
+        "source_pages": clean(row.get("source_pages", "")),
+        "expected_retrieval": clean(row.get("expected_retrieval", "")),
+        "expected_llm_call": clean(row.get("expected_llm_call", "")),
+        "expected_behavior": clean(row.get("expected_behavior", "")),
+        "evaluation_notes": clean(row.get("evaluation_notes", "")),
+        "input_file": clean(row.get("input_file", "")),
         "generation_mode": clean(row.get("generation_mode", GENERATION_MODE)),
     }
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
@@ -175,10 +185,26 @@ def load_questions(
                 f"Kolom wajib yang hilang: {sorted(missing)}"
             )
 
+        language_values = source_column(raw, "language")
+        if not language_values.str.strip().ne("").any():
+            language_values = source_column(raw, "Language")
+        if not language_values.str.strip().ne("").any():
+            language_values = source_column(raw, "Bahasa")
+        if not language_values.str.strip().ne("").any():
+            language_values = pd.Series(
+                ["Indonesia"] * len(raw), index=raw.index, dtype="object"
+            )
+
+        topic_values = source_column(raw, "topic")
+        if not topic_values.str.strip().ne("").any():
+            topic_values = source_column(raw, "Topik")
+        if not topic_values.str.strip().ne("").any():
+            topic_values = source_column(raw, "Kategori_Key")
+
         mapped = pd.DataFrame({
             "question_id": source_column(raw, "ID"),
-            "language": ["Indonesia"] * len(raw),
-            "topic": source_column(raw, "Kategori_Key"),
+            "language": language_values,
+            "topic": topic_values,
             "question": source_column(raw, "user_input"),
             "reference": source_column(raw, "reference"),
             "category": source_column(raw, "Kategori"),
