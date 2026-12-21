@@ -49,6 +49,12 @@ class SimpleQuestionManagementTests(unittest.TestCase):
             "answer": "Jawaban contoh dari chatbot." if llm_called else "Maaf, informasi belum tersedia.",
             "effective_question": question,
             "llm_generation_called": llm_called,
+            "context": "Konteks aktual yang digunakan untuk jawaban.",
+            "evaluation_contexts": [
+                chunk.get("content", "")
+                for chunk in (chunks or [])
+                if isinstance(chunk, dict) and chunk.get("content")
+            ],
             "evidence_verification": {
                 "decision": decision,
                 "supported_aspects": ["Keterangan umum"] if decision in {"PARTIAL", "SUFFICIENT"} else [],
@@ -266,6 +272,11 @@ class SimpleQuestionManagementTests(unittest.TestCase):
         self.assertEqual(snapshot["selected_chunk_count"], 1)
         self.assertEqual(snapshot["selected_chunks"][0]["chunk_id"], "CHK-TEST")
         self.assertEqual(snapshot["selected_chunks"][0]["score"], 0.91)
+        self.assertEqual(snapshot["llm_context"], "Konteks aktual yang digunakan untuk jawaban.")
+        self.assertEqual(
+            snapshot["evaluation_contexts"][0],
+            "Pemohon wajib menyiapkan dokumen A.",
+        )
         self.assertEqual(answer_count, 1)
 
     def test_evaluation_record_is_idempotent_and_updates_metadata(self):
