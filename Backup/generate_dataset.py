@@ -1454,7 +1454,6 @@ def main() -> None:
     print(f"Pertanyaan per batch  : {args.batch_size}")
     print(f"Batas karakter batch  : {MAX_BATCH_CHARS:,}")
     print(f"Pipeline signature    : {signature}")
-    print(f"Evaluation run ID     : {evaluation_run_id}")
     print(f"Database evaluasi     : {EVALUATION_DB_PATH}")
     print(f"File hasil            : {OUTPUT_FILE}")
     print(f"Checkpoint            : {CHECKPOINT_FILE}")
@@ -1531,6 +1530,8 @@ def main() -> None:
 
     questions["evaluation_run_id"] = evaluation_run_id
     questions["evaluation_input_signature"] = input_signature
+
+    print(f"Evaluation run ID     : {evaluation_run_id}")
 
     reused_records, pending, resume_stats = plan_resume(
         questions=questions,
