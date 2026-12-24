@@ -46,13 +46,70 @@ _BASE_DIR = Path(__file__).resolve().parent
 STATE_FILE = Path(_conf("EMBEDDING_STATE_FILE", _BASE_DIR / "embedding_state.json"))
 CACHE_FILE = Path(_conf("EMBEDDING_CACHE_FILE", _BASE_DIR / "embedding_cache.sqlite3"))
 
-EMBEDDING_ROUTES = [
-    {"name": "Primary", "api_key": _conf("GEMINI_API_KEY_1", None) or _conf("GEMINI_API_KEY", None), "model": EMBEDDING_MODEL_1},
-    {"name": "Backup1", "api_key": _conf("GEMINI_API_KEY_2", None), "model": EMBEDDING_MODEL_1},
-    {"name": "Backup2", "api_key": _conf("GEMINI_API_KEY_3", None), "model": EMBEDDING_MODEL_1},
-    {"name": "Backup3", "api_key": _conf("GEMINI_API_KEY_4", None), "model": EMBEDDING_MODEL_1},
-    {"name": "Backup4", "api_key": _conf("GEMINI_API_KEY_5", None), "model": EMBEDDING_MODEL_1},
-]
+def _build_embedding_routes(key_values=None, model=None):
+    """Build ordered API-key failover routes using one consistent embedding model.
+
+    Priority:
+      1. GEMINI_API_KEY
+      2. GEMINI_API_KEY_1
+      3. GEMINI_API_KEY_2
+      4. GEMINI_API_KEY_3
+      5. GEMINI_API_KEY_4
+      6. GEMINI_API_KEY_5
+
+    All keys intentionally use the same EMBEDDING_MODEL_1. Switching embedding
+    models during a rebuild could mix vector spaces and invalidate retrieval.
+    """
+    if key_values is None:
+        key_values = {
+            name: _conf(name, None)
+            for name in (
+                "GEMINI_API_KEY",
+                "GEMINI_API_KEY_1",
+                "GEMINI_API_KEY_2",
+                "GEMINI_API_KEY_3",
+                "GEMINI_API_KEY_4",
+                "GEMINI_API_KEY_5",
+            )
+        }
+
+    selected_model = str(EMBEDDING_MODEL_1 if model is None else model or "").strip()
+    ordered = (
+        ("Primary", "GEMINI_API_KEY"),
+        ("Backup1", "GEMINI_API_KEY_1"),
+        ("Backup2", "GEMINI_API_KEY_2"),
+        ("Backup3", "GEMINI_API_KEY_3"),
+        ("Backup4", "GEMINI_API_KEY_4"),
+        ("Backup5", "GEMINI_API_KEY_5"),
+    )
+
+    routes = []
+    for route_name, env_name in ordered:
+        raw_key = key_values.get(env_name)
+        api_key = str(raw_key).strip() if raw_key else ""
+        routes.append({
+            "name": route_name,
+            "api_key": api_key or None,
+            "key_env": env_name,
+            "model": selected_model,
+        })
+    return routes
+
+
+EMBEDDING_ROUTES = _build_embedding_routes()
+
+
+def embedding_route_status():
+    """Safe route diagnostics; never returns API-key values."""
+    return [
+        {
+            "name": route["name"],
+            "key_env": route.get("key_env"),
+            "configured": bool(route.get("api_key")),
+            "model": route.get("model") or None,
+        }
+        for route in EMBEDDING_ROUTES
+    ]
 
 # Dapat ditimpa saat pengujian.
 _now = time.monotonic
@@ -472,6 +529,20 @@ def _embed_unique(texts, batch_size, task_type, max_wait):
                 level="warning",
             )
             _log_embedding(f"Alasan jalur embedding tidak dapat dipakai: {reason}", level="warning")
+            available_backups = [
+                route.name for route in _ordered_routes()
+                if route is not chosen and route.usable()
+            ]
+            if available_backups:
+                _log_embedding(
+                    f"Failover: request berikutnya akan mencoba {available_backups[0]}.",
+                    level="warning",
+                )
+            else:
+                _log_embedding(
+                    "Failover: tidak ada API key cadangan yang siap saat ini.",
+                    level="warning",
+                )
             if fail_streak >= MAX_CONSECUTIVE_FAILURES:
                 _log_embedding("Terlalu banyak kegagalan berturut-turut; proses embedding dihentikan.", level="error")
                 break
@@ -593,7 +664,20 @@ def request_embedding(route, text):
 # ============================================================
 
 def get_active_route():
-    return EMBEDDING_ROUTES[min(_preferred_index, len(EMBEDDING_ROUTES) - 1)]
+    """Return the first currently usable route configuration.
+
+    The returned object remains a dictionary for compatibility with admin and
+    ingestion services. If all keys are unavailable, return the first route
+    carrying a model so callers can still report the configured model; actual
+    embedding calls will fail safely through create_embeddings_batch().
+    """
+    for route in _ordered_routes():
+        if route.usable():
+            return route.cfg
+    for route in EMBEDDING_ROUTES:
+        if route.get("model"):
+            return route
+    return {}
 
 
 def switch_to_backup():

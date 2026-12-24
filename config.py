@@ -3,7 +3,7 @@ from urllib.parse import quote_plus
 
 from dotenv import load_dotenv
 
-load_dotenv(override=True)
+load_dotenv(override=False)
 
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
@@ -65,9 +65,46 @@ DB_PASSWORD = os.getenv("DB_PASSWORD", "")
 DB_HOST = os.getenv("DB_HOST", "localhost")
 DB_NAME = os.getenv("DB_NAME", "kantor_imigrasi_chat")
 
-DATABASE_URL = os.getenv("DATABASE_URL") or (
-    f"mysql+pymysql://{DB_USER}:{quote_plus(DB_PASSWORD)}@{DB_HOST}/{DB_NAME}"
+# Database aplikasi:
+# Prioritas 1: APP_DATABASE_URL (Supabase PostgreSQL)
+# Prioritas 2: DATABASE_URL (konfigurasi lama/lokal)
+# Prioritas 3: MySQL fallback
+
+APP_DATABASE_URL = (
+    os.getenv("APP_DATABASE_URL")
+    or os.getenv("DATABASE_URL")
 )
+
+if APP_DATABASE_URL:
+    if APP_DATABASE_URL.startswith("postgres://"):
+        APP_DATABASE_URL = APP_DATABASE_URL.replace(
+            "postgres://",
+            "postgresql+psycopg://",
+            1
+        )
+    elif APP_DATABASE_URL.startswith("postgresql://"):
+        APP_DATABASE_URL = APP_DATABASE_URL.replace(
+            "postgresql://",
+            "postgresql+psycopg://",
+            1
+        )
+
+    DATABASE_URL = APP_DATABASE_URL
+else:
+    DATABASE_URL = (
+        f"mysql+pymysql://"
+        f"{DB_USER}:{quote_plus(DB_PASSWORD)}@{DB_HOST}/{DB_NAME}"
+    )
+
+# Knowledge Base storage backend. Keep SQLite as the safe default until the
+# PostgreSQL adapter has been explicitly enabled and validated.
+KB_DATABASE_BACKEND = os.getenv("KB_DATABASE_BACKEND", "sqlite").strip().lower()
+KB_DATABASE_URL = os.getenv("KB_DATABASE_URL") or APP_DATABASE_URL
+
+if KB_DATABASE_BACKEND not in {"sqlite", "postgres", "postgresql", "supabase"}:
+    raise ValueError(
+        "KB_DATABASE_BACKEND harus 'sqlite' atau 'postgres'."
+    )
 
 MAX_CHUNK_SIZE = 1200
 CHUNK_OVERLAP = 150

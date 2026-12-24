@@ -1,0 +1,120 @@
+
+================================================================================
+DATABASE: C:\Users\IT\Documents\KanimChat\instance\chat.db
+SCHEMA VERSION: 0
+================================================================================
+
+TABLE: admins
+ROW COUNT: 1
+CREATE SQL:
+CREATE TABLE admins (
+	id INTEGER NOT NULL, 
+	email VARCHAR(120) NOT NULL, 
+	password_hash VARCHAR(255) NOT NULL, 
+	created_at DATETIME, 
+	PRIMARY KEY (id)
+)
+
+INDEXES:
+ix_admins_email: CREATE UNIQUE INDEX ix_admins_email ON admins (email)
+
+FOREIGN KEYS:
+--------------------------------------------------------------------------------
+
+TABLE: chat_search_history
+ROW COUNT: 9
+CREATE SQL:
+CREATE TABLE chat_search_history (
+	id INTEGER NOT NULL, 
+	user_message_id INTEGER NOT NULL, 
+	conversation_id INTEGER NOT NULL, 
+	session_id VARCHAR(36), 
+	effective_question TEXT, 
+	query_scope VARCHAR(40), 
+	status VARCHAR(40) NOT NULL, 
+	found BOOLEAN NOT NULL, 
+	created_at DATETIME NOT NULL, retrieved_content TEXT NULL, 
+	PRIMARY KEY (id), 
+	FOREIGN KEY(user_message_id) REFERENCES messages (id) ON DELETE CASCADE, 
+	FOREIGN KEY(conversation_id) REFERENCES conversations (id) ON DELETE CASCADE
+)
+
+INDEXES:
+ix_chat_search_history_conversation_id: CREATE INDEX ix_chat_search_history_conversation_id ON chat_search_history (conversation_id)
+ix_chat_search_history_created_at: CREATE INDEX ix_chat_search_history_created_at ON chat_search_history (created_at)
+ix_chat_search_history_found: CREATE INDEX ix_chat_search_history_found ON chat_search_history (found)
+ix_chat_search_history_session_id: CREATE INDEX ix_chat_search_history_session_id ON chat_search_history (session_id)
+ix_chat_search_history_status: CREATE INDEX ix_chat_search_history_status ON chat_search_history (status)
+ix_chat_search_history_user_message_id: CREATE UNIQUE INDEX ix_chat_search_history_user_message_id ON chat_search_history (user_message_id)
+
+FOREIGN KEYS:
+conversation_id -> conversations.id (ON DELETE CASCADE)
+user_message_id -> messages.id (ON DELETE CASCADE)
+--------------------------------------------------------------------------------
+
+TABLE: chat_search_history_headings
+ROW COUNT: 8
+CREATE SQL:
+CREATE TABLE chat_search_history_headings (
+	id INTEGER NOT NULL, 
+	search_history_id INTEGER NOT NULL, 
+	heading_id VARCHAR(128), 
+	heading_name VARCHAR(500) NOT NULL, 
+	subheading_names TEXT NOT NULL, 
+	selected BOOLEAN NOT NULL, 
+	retrieved BOOLEAN NOT NULL, 
+	PRIMARY KEY (id), 
+	FOREIGN KEY(search_history_id) REFERENCES chat_search_history (id) ON DELETE CASCADE
+)
+
+INDEXES:
+ix_chat_search_history_headings_heading_id: CREATE INDEX ix_chat_search_history_headings_heading_id ON chat_search_history_headings (heading_id)
+ix_chat_search_history_headings_search_history_id: CREATE INDEX ix_chat_search_history_headings_search_history_id ON chat_search_history_headings (search_history_id)
+
+FOREIGN KEYS:
+search_history_id -> chat_search_history.id (ON DELETE CASCADE)
+--------------------------------------------------------------------------------
+
+TABLE: conversations
+ROW COUNT: 4
+CREATE SQL:
+CREATE TABLE conversations (
+	id INTEGER NOT NULL, 
+	session_id VARCHAR(36) NOT NULL, 
+	title VARCHAR(255) NOT NULL, 
+	created_at DATETIME, 
+	last_entity VARCHAR(255), 
+	last_question TEXT, 
+	PRIMARY KEY (id)
+)
+
+INDEXES:
+ix_conversations_session_id: CREATE INDEX ix_conversations_session_id ON conversations (session_id)
+
+FOREIGN KEYS:
+--------------------------------------------------------------------------------
+
+TABLE: messages
+ROW COUNT: 15
+CREATE SQL:
+CREATE TABLE messages (
+	id INTEGER NOT NULL, 
+	conversation_id INTEGER NOT NULL, 
+	role VARCHAR(10) NOT NULL, 
+	content TEXT NOT NULL, 
+	created_at DATETIME, 
+	PRIMARY KEY (id), 
+	FOREIGN KEY(conversation_id) REFERENCES conversations (id)
+)
+
+INDEXES:
+ix_messages_conversation_id: CREATE INDEX ix_messages_conversation_id ON messages (conversation_id)
+
+FOREIGN KEYS:
+conversation_id -> conversations.id (ON DELETE NO ACTION)
+--------------------------------------------------------------------------------
+
+TRIGGERS:
+
+INTEGRITY CHECK: ok
+FOREIGN KEY ERRORS: 0

@@ -1,0 +1,695 @@
+KNOWLEDGE BASE SCHEMA AUDIT
+Schema version: 6
+================================================================================
+
+TABLE: alias_embeddings
+ROW COUNT: 2901
+
+CREATE SQL:
+CREATE TABLE alias_embeddings (
+    alias_id         TEXT NOT NULL,
+    embedding_model  TEXT NOT NULL,
+    task_type        TEXT NOT NULL DEFAULT '',
+    vector           BLOB NOT NULL,
+    vector_dimension INTEGER NOT NULL CHECK (vector_dimension > 0),
+    input_hash       TEXT NOT NULL,
+    created_at       TEXT NOT NULL,
+    PRIMARY KEY (alias_id, embedding_model, task_type),
+    FOREIGN KEY (alias_id) REFERENCES aliases(alias_id) ON DELETE CASCADE
+)
+
+INDEXES:
+sqlite_autoindex_alias_embeddings_1: None
+idx_alias_embeddings_model: CREATE INDEX idx_alias_embeddings_model
+    ON alias_embeddings(embedding_model)
+
+FOREIGN KEYS:
+alias_id -> aliases.alias_id (ON DELETE CASCADE)
+--------------------------------------------------------------------------------
+
+TABLE: aliases
+ROW COUNT: 2758
+
+CREATE SQL:
+CREATE TABLE aliases (
+    alias_id              TEXT PRIMARY KEY,
+    alias_scope           TEXT NOT NULL
+                          CHECK (alias_scope IN ('HEADING', 'SUBHEADING')),
+    heading_id            TEXT NOT NULL,
+    subheading_id         TEXT,
+    alias_text            TEXT NOT NULL,
+    normalized_text       TEXT NOT NULL,
+    embedding_input_hash  TEXT,
+    created_at            TEXT NOT NULL,
+    updated_at            TEXT NOT NULL, display_order INTEGER NOT NULL DEFAULT 0
+    CHECK (display_order >= 0),
+    FOREIGN KEY (heading_id) REFERENCES headings(heading_id) ON DELETE CASCADE,
+    FOREIGN KEY (subheading_id, heading_id)
+        REFERENCES subheadings(subheading_id, heading_id) ON DELETE CASCADE,
+    CHECK (
+        (alias_scope = 'HEADING' AND subheading_id IS NULL) OR
+        (alias_scope = 'SUBHEADING' AND subheading_id IS NOT NULL)
+    )
+)
+
+INDEXES:
+sqlite_autoindex_aliases_1: None
+idx_aliases_heading_unique: CREATE UNIQUE INDEX idx_aliases_heading_unique
+    ON aliases(heading_id, normalized_text)
+    WHERE alias_scope = 'HEADING'
+idx_aliases_subheading_unique: CREATE UNIQUE INDEX idx_aliases_subheading_unique
+    ON aliases(subheading_id, normalized_text)
+    WHERE alias_scope = 'SUBHEADING'
+idx_aliases_heading: CREATE INDEX idx_aliases_heading
+    ON aliases(heading_id, alias_scope)
+idx_aliases_subheading: CREATE INDEX idx_aliases_subheading
+    ON aliases(subheading_id) WHERE subheading_id IS NOT NULL
+idx_aliases_heading_display_order: CREATE UNIQUE INDEX idx_aliases_heading_display_order
+    ON aliases(heading_id, display_order)
+    WHERE alias_scope = 'HEADING'
+idx_aliases_subheading_display_order: CREATE UNIQUE INDEX idx_aliases_subheading_display_order
+    ON aliases(subheading_id, display_order)
+    WHERE alias_scope = 'SUBHEADING'
+
+FOREIGN KEYS:
+subheading_id -> subheadings.subheading_id (ON DELETE CASCADE)
+heading_id -> subheadings.heading_id (ON DELETE CASCADE)
+heading_id -> headings.heading_id (ON DELETE CASCADE)
+--------------------------------------------------------------------------------
+
+TABLE: answered_questions
+ROW COUNT: 0
+
+CREATE SQL:
+CREATE TABLE answered_questions (
+    answered_id  TEXT PRIMARY KEY,
+    query_log_id TEXT NOT NULL UNIQUE,
+    created_at   TEXT NOT NULL,
+    FOREIGN KEY (query_log_id) REFERENCES query_logs(query_log_id) ON DELETE CASCADE
+)
+
+INDEXES:
+sqlite_autoindex_answered_questions_1: None
+sqlite_autoindex_answered_questions_2: None
+idx_answered_questions_created: CREATE INDEX idx_answered_questions_created
+    ON answered_questions(created_at DESC)
+
+FOREIGN KEYS:
+query_log_id -> query_logs.query_log_id (ON DELETE CASCADE)
+--------------------------------------------------------------------------------
+
+TABLE: audit_logs
+ROW COUNT: 7303
+
+CREATE SQL:
+CREATE TABLE audit_logs (
+    audit_id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor_id       TEXT,
+    actor_name     TEXT NOT NULL,
+    actor_type     TEXT NOT NULL CHECK (actor_type IN ('ADMIN', 'SYSTEM')),
+    action         TEXT NOT NULL
+                   CHECK (action IN (
+                       'CREATE', 'UPDATE', 'DELETE', 'RESTORE',
+                       'UPLOAD', 'PROCESS', 'REPROCESS', 'ARCHIVE'
+                   )),
+    entity_type    TEXT NOT NULL,
+    entity_id      TEXT NOT NULL,
+    document_id    TEXT,
+    batch_id       TEXT,
+    changed_fields TEXT NOT NULL DEFAULT '[]',
+    old_values     TEXT NOT NULL DEFAULT '{}',
+    new_values     TEXT NOT NULL DEFAULT '{}',
+    description    TEXT NOT NULL,
+    created_at     TEXT NOT NULL
+    -- document_id dan batch_id sengaja tanpa FOREIGN KEY agar catatan audit
+    -- tetap utuh ketika dokumen/batch sumber dihapus.
+)
+
+INDEXES:
+idx_audit_logs_created_at: CREATE INDEX idx_audit_logs_created_at
+    ON audit_logs(created_at DESC)
+idx_audit_logs_actor: CREATE INDEX idx_audit_logs_actor
+    ON audit_logs(actor_id, created_at DESC)
+idx_audit_logs_entity: CREATE INDEX idx_audit_logs_entity
+    ON audit_logs(entity_type, entity_id, created_at DESC)
+idx_audit_logs_document: CREATE INDEX idx_audit_logs_document
+    ON audit_logs(document_id, created_at DESC)
+idx_audit_logs_batch: CREATE INDEX idx_audit_logs_batch
+    ON audit_logs(batch_id)
+
+FOREIGN KEYS:
+--------------------------------------------------------------------------------
+
+TABLE: chunk_embeddings
+ROW COUNT: 334
+
+CREATE SQL:
+CREATE TABLE chunk_embeddings (
+    chunk_id          TEXT NOT NULL,
+    embedding_model   TEXT NOT NULL,
+    task_type         TEXT NOT NULL DEFAULT '',
+    vector            BLOB NOT NULL,
+    vector_dimension  INTEGER NOT NULL CHECK (vector_dimension > 0),
+    input_hash        TEXT NOT NULL,
+    created_at        TEXT NOT NULL,
+    PRIMARY KEY (chunk_id, embedding_model, task_type),
+    FOREIGN KEY (chunk_id) REFERENCES chunks(chunk_id) ON DELETE CASCADE
+)
+
+INDEXES:
+sqlite_autoindex_chunk_embeddings_1: None
+idx_chunk_embeddings_model: CREATE INDEX idx_chunk_embeddings_model
+    ON chunk_embeddings(embedding_model)
+
+FOREIGN KEYS:
+chunk_id -> chunks.chunk_id (ON DELETE CASCADE)
+--------------------------------------------------------------------------------
+
+TABLE: chunks
+ROW COUNT: 334
+
+CREATE SQL:
+CREATE TABLE chunks (
+    chunk_id                TEXT PRIMARY KEY,
+    document_subheading_id  TEXT NOT NULL,
+    chunk_index             INTEGER NOT NULL CHECK (chunk_index > 0),
+    total_chunks            INTEGER NOT NULL CHECK (total_chunks > 0),
+    display_text            TEXT NOT NULL,
+    retrieval_text          TEXT NOT NULL,
+    content_hash            TEXT NOT NULL,
+    embedding_input_hash    TEXT NOT NULL,
+    page_start              INTEGER CHECK (page_start IS NULL OR page_start > 0),
+    page_end                INTEGER CHECK (page_end IS NULL OR page_end > 0),
+    created_at              TEXT NOT NULL,
+    updated_at              TEXT NOT NULL,
+    FOREIGN KEY (document_subheading_id)
+        REFERENCES document_subheadings(document_subheading_id) ON DELETE CASCADE,
+    UNIQUE (document_subheading_id, chunk_index),
+    CHECK (page_start IS NULL OR page_end IS NULL OR page_end >= page_start)
+)
+
+INDEXES:
+sqlite_autoindex_chunks_1: None
+sqlite_autoindex_chunks_2: None
+idx_chunks_document_subheading: CREATE INDEX idx_chunks_document_subheading
+    ON chunks(document_subheading_id)
+idx_chunks_content_hash: CREATE INDEX idx_chunks_content_hash
+    ON chunks(content_hash)
+
+FOREIGN KEYS:
+document_subheading_id -> document_subheadings.document_subheading_id (ON DELETE CASCADE)
+--------------------------------------------------------------------------------
+
+TABLE: document_headings
+ROW COUNT: 17
+
+CREATE SQL:
+CREATE TABLE document_headings (
+    document_heading_id TEXT PRIMARY KEY,
+    document_id         TEXT NOT NULL,
+    heading_id          TEXT NOT NULL,
+    occurrence_no       INTEGER NOT NULL DEFAULT 1 CHECK (occurrence_no > 0),
+    display_order       INTEGER NOT NULL CHECK (display_order > 0),
+    page_start          INTEGER CHECK (page_start IS NULL OR page_start > 0),
+    page_end            INTEGER CHECK (page_end IS NULL OR page_end > 0),
+    created_at          TEXT NOT NULL,
+    FOREIGN KEY (document_id) REFERENCES documents(document_id) ON DELETE CASCADE,
+    FOREIGN KEY (heading_id) REFERENCES headings(heading_id) ON DELETE RESTRICT,
+    UNIQUE (document_id, display_order),
+    UNIQUE (document_id, heading_id, occurrence_no),
+    UNIQUE (document_heading_id, heading_id),
+    CHECK (page_start IS NULL OR page_end IS NULL OR page_end >= page_start)
+)
+
+INDEXES:
+sqlite_autoindex_document_headings_1: None
+sqlite_autoindex_document_headings_2: None
+sqlite_autoindex_document_headings_3: None
+sqlite_autoindex_document_headings_4: None
+idx_document_headings_document: CREATE INDEX idx_document_headings_document
+    ON document_headings(document_id)
+idx_document_headings_heading: CREATE INDEX idx_document_headings_heading
+    ON document_headings(heading_id)
+
+FOREIGN KEYS:
+heading_id -> headings.heading_id (ON DELETE RESTRICT)
+document_id -> documents.document_id (ON DELETE CASCADE)
+--------------------------------------------------------------------------------
+
+TABLE: document_subheadings
+ROW COUNT: 285
+
+CREATE SQL:
+CREATE TABLE document_subheadings (
+    document_subheading_id TEXT PRIMARY KEY,
+    document_heading_id    TEXT NOT NULL,
+    subheading_id          TEXT NOT NULL,
+    heading_id             TEXT NOT NULL,
+    occurrence_no          INTEGER NOT NULL DEFAULT 1 CHECK (occurrence_no > 0),
+    display_order          INTEGER NOT NULL CHECK (display_order > 0),
+    page_start             INTEGER CHECK (page_start IS NULL OR page_start > 0),
+    page_end               INTEGER CHECK (page_end IS NULL OR page_end > 0),
+    created_at             TEXT NOT NULL,
+    FOREIGN KEY (document_heading_id, heading_id)
+        REFERENCES document_headings(document_heading_id, heading_id) ON DELETE CASCADE,
+    FOREIGN KEY (subheading_id, heading_id)
+        REFERENCES subheadings(subheading_id, heading_id) ON DELETE RESTRICT,
+    UNIQUE (document_heading_id, display_order),
+    UNIQUE (document_heading_id, subheading_id, occurrence_no),
+    CHECK (page_start IS NULL OR page_end IS NULL OR page_end >= page_start)
+)
+
+INDEXES:
+sqlite_autoindex_document_subheadings_1: None
+sqlite_autoindex_document_subheadings_2: None
+sqlite_autoindex_document_subheadings_3: None
+idx_document_subheadings_parent: CREATE INDEX idx_document_subheadings_parent
+    ON document_subheadings(document_heading_id)
+idx_document_subheadings_subheading: CREATE INDEX idx_document_subheadings_subheading
+    ON document_subheadings(subheading_id)
+
+FOREIGN KEYS:
+subheading_id -> subheadings.subheading_id (ON DELETE RESTRICT)
+heading_id -> subheadings.heading_id (ON DELETE RESTRICT)
+document_heading_id -> document_headings.document_heading_id (ON DELETE CASCADE)
+heading_id -> document_headings.heading_id (ON DELETE CASCADE)
+--------------------------------------------------------------------------------
+
+TABLE: document_upload_staging
+ROW COUNT: 0
+
+CREATE SQL:
+CREATE TABLE document_upload_staging (
+    staging_id           TEXT PRIMARY KEY,
+    gap_id               TEXT,
+    original_filename    TEXT NOT NULL,
+    stored_filename      TEXT NOT NULL,
+    file_path            TEXT NOT NULL,
+    file_sha256          TEXT NOT NULL,
+    file_size_bytes      INTEGER NOT NULL CHECK (file_size_bytes > 0),
+    status               TEXT NOT NULL DEFAULT 'PENDING_REVIEW'
+                         CHECK (status IN ('PENDING_REVIEW', 'APPLYING', 'APPLIED', 'REJECTED', 'FAILED')),
+    uploaded_by_id       TEXT,
+    uploaded_by_name     TEXT NOT NULL,
+    reviewed_by_id       TEXT,
+    reviewed_by_name     TEXT,
+    review_note          TEXT,
+    ingestion_batch_id   TEXT,
+    created_at           TEXT NOT NULL,
+    updated_at           TEXT NOT NULL,
+    FOREIGN KEY (gap_id) REFERENCES knowledge_gap_candidates(gap_id) ON DELETE SET NULL
+)
+
+INDEXES:
+sqlite_autoindex_document_upload_staging_1: None
+idx_document_staging_status: CREATE INDEX idx_document_staging_status
+    ON document_upload_staging(status, created_at DESC)
+idx_document_staging_gap: CREATE INDEX idx_document_staging_gap
+    ON document_upload_staging(gap_id, created_at DESC)
+idx_document_staging_hash: CREATE INDEX idx_document_staging_hash
+    ON document_upload_staging(file_sha256)
+
+FOREIGN KEYS:
+gap_id -> knowledge_gap_candidates.gap_id (ON DELETE SET NULL)
+--------------------------------------------------------------------------------
+
+TABLE: documents
+ROW COUNT: 1
+
+CREATE SQL:
+CREATE TABLE documents (
+    document_id       TEXT PRIMARY KEY,
+    original_filename TEXT NOT NULL,
+    stored_filename   TEXT NOT NULL,
+    file_path         TEXT NOT NULL,
+    file_sha256       TEXT,
+    file_size_bytes   INTEGER CHECK (file_size_bytes IS NULL OR file_size_bytes >= 0),
+    mime_type         TEXT NOT NULL DEFAULT 'application/pdf',
+    status            TEXT NOT NULL DEFAULT 'ACTIVE'
+                      CHECK (status IN ('ACTIVE', 'PROCESSING', 'FAILED', 'ARCHIVED')),
+    uploaded_by_id    TEXT,
+    uploaded_by_name  TEXT,
+    created_at        TEXT NOT NULL,
+    updated_at        TEXT NOT NULL
+)
+
+INDEXES:
+sqlite_autoindex_documents_1: None
+idx_documents_status: CREATE INDEX idx_documents_status
+    ON documents(status)
+idx_documents_file_hash: CREATE INDEX idx_documents_file_hash
+    ON documents(file_sha256)
+
+FOREIGN KEYS:
+--------------------------------------------------------------------------------
+
+TABLE: heading_embeddings
+ROW COUNT: 17
+
+CREATE SQL:
+CREATE TABLE heading_embeddings (
+    heading_id       TEXT NOT NULL,
+    embedding_model  TEXT NOT NULL,
+    task_type        TEXT NOT NULL DEFAULT '',
+    vector           BLOB NOT NULL,
+    vector_dimension INTEGER NOT NULL CHECK (vector_dimension > 0),
+    input_hash       TEXT NOT NULL,
+    created_at       TEXT NOT NULL,
+    PRIMARY KEY (heading_id, embedding_model, task_type),
+    FOREIGN KEY (heading_id) REFERENCES headings(heading_id) ON DELETE CASCADE
+)
+
+INDEXES:
+sqlite_autoindex_heading_embeddings_1: None
+idx_heading_embeddings_model: CREATE INDEX idx_heading_embeddings_model
+    ON heading_embeddings(embedding_model)
+
+FOREIGN KEYS:
+heading_id -> headings.heading_id (ON DELETE CASCADE)
+--------------------------------------------------------------------------------
+
+TABLE: headings
+ROW COUNT: 17
+
+CREATE SQL:
+CREATE TABLE headings (
+    heading_id      TEXT PRIMARY KEY,
+    heading_text    TEXT NOT NULL,
+    normalized_text TEXT NOT NULL UNIQUE,
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL
+, embedding_input_hash TEXT)
+
+INDEXES:
+sqlite_autoindex_headings_1: None
+sqlite_autoindex_headings_2: None
+
+FOREIGN KEYS:
+--------------------------------------------------------------------------------
+
+TABLE: ingestion_batches
+ROW COUNT: 7
+
+CREATE SQL:
+CREATE TABLE ingestion_batches (
+    batch_id          TEXT PRIMARY KEY,
+    document_id       TEXT,
+    operation         TEXT NOT NULL
+                      CHECK (operation IN ('UPLOAD', 'UPDATE', 'REPROCESS', 'RESTORE')),
+    status            TEXT NOT NULL DEFAULT 'PENDING'
+                      CHECK (status IN ('PENDING', 'PROCESSING', 'SUCCEEDED', 'PARTIAL', 'FAILED')),
+    started_by_id     TEXT,
+    started_by_name   TEXT NOT NULL,
+    actor_type        TEXT NOT NULL CHECK (actor_type IN ('ADMIN', 'SYSTEM')),
+    started_at        TEXT NOT NULL,
+    finished_at       TEXT,
+    file_hash_before  TEXT,
+    file_hash_after   TEXT,
+    result_summary    TEXT NOT NULL DEFAULT '{}',
+    error_message     TEXT,
+    FOREIGN KEY (document_id) REFERENCES documents(document_id) ON DELETE SET NULL
+)
+
+INDEXES:
+sqlite_autoindex_ingestion_batches_1: None
+idx_ingestion_batches_document: CREATE INDEX idx_ingestion_batches_document
+    ON ingestion_batches(document_id)
+idx_ingestion_batches_status: CREATE INDEX idx_ingestion_batches_status
+    ON ingestion_batches(status)
+
+FOREIGN KEYS:
+document_id -> documents.document_id (ON DELETE SET NULL)
+--------------------------------------------------------------------------------
+
+TABLE: knowledge_gap_candidates
+ROW COUNT: 0
+
+CREATE SQL:
+CREATE TABLE knowledge_gap_candidates (
+    gap_id                TEXT PRIMARY KEY,
+    canonical_question    TEXT NOT NULL,
+    normalized_question   TEXT NOT NULL,
+    gap_type              TEXT NOT NULL
+                          CHECK (gap_type IN (
+                              'KNOWLEDGE_GAP', 'RETRIEVAL_GAP',
+                              'CHUNK_INTEGRITY_ISSUE', 'EVIDENCE_ANALYSIS_ISSUE',
+                              'DOMAIN_REVIEW'
+                          )),
+    domain_status         TEXT NOT NULL
+                          CHECK (domain_status IN ('IN_DOMAIN', 'UNCERTAIN', 'OUT_OF_DOMAIN', 'UNKNOWN')),
+    evidence_status       TEXT NOT NULL
+                          CHECK (evidence_status IN (
+                              'SUFFICIENT', 'PARTIAL', 'RELATED_CONTEXT_ONLY',
+                              'NO_RELEVANT_CONTEXT', 'NOT_EVALUATED'
+                          )),
+    status                TEXT NOT NULL DEFAULT 'NEW'
+                          CHECK (status IN (
+                              'NEW', 'REVIEWING', 'READY_TO_UPDATE',
+                              'UPDATED_PENDING_VALIDATION', 'RESOLVED',
+                              'OUT_OF_SCOPE', 'DUPLICATE', 'REJECTED'
+                          )),
+    topic_hint            TEXT,
+    occurrence_count      INTEGER NOT NULL DEFAULT 1 CHECK (occurrence_count > 0),
+    priority_score        INTEGER NOT NULL DEFAULT 10 CHECK (priority_score BETWEEN 0 AND 100),
+    first_seen            TEXT NOT NULL,
+    last_seen             TEXT NOT NULL,
+    assigned_to_id        TEXT,
+    assigned_to_name      TEXT,
+    review_notes          TEXT,
+    resolution_type       TEXT,
+    resolved_at           TEXT,
+    created_at            TEXT NOT NULL,
+    updated_at            TEXT NOT NULL
+)
+
+INDEXES:
+sqlite_autoindex_knowledge_gap_candidates_1: None
+idx_knowledge_gap_status: CREATE INDEX idx_knowledge_gap_status
+    ON knowledge_gap_candidates(status, last_seen DESC)
+idx_knowledge_gap_type: CREATE INDEX idx_knowledge_gap_type
+    ON knowledge_gap_candidates(gap_type, status)
+idx_knowledge_gap_frequency: CREATE INDEX idx_knowledge_gap_frequency
+    ON knowledge_gap_candidates(occurrence_count DESC, last_seen DESC)
+idx_knowledge_gap_active_normalized: CREATE UNIQUE INDEX idx_knowledge_gap_active_normalized
+    ON knowledge_gap_candidates(normalized_question)
+    WHERE status IN ('NEW', 'REVIEWING', 'READY_TO_UPDATE', 'UPDATED_PENDING_VALIDATION')
+
+FOREIGN KEYS:
+--------------------------------------------------------------------------------
+
+TABLE: knowledge_gap_evidence
+ROW COUNT: 0
+
+CREATE SQL:
+CREATE TABLE knowledge_gap_evidence (
+    evidence_id      TEXT PRIMARY KEY,
+    gap_id           TEXT NOT NULL,
+    query_log_id     TEXT NOT NULL,
+    snapshot_json    TEXT NOT NULL DEFAULT '{}',
+    created_at       TEXT NOT NULL,
+    FOREIGN KEY (gap_id) REFERENCES knowledge_gap_candidates(gap_id) ON DELETE CASCADE,
+    FOREIGN KEY (query_log_id) REFERENCES query_logs(query_log_id) ON DELETE CASCADE,
+    UNIQUE (gap_id, query_log_id)
+)
+
+INDEXES:
+sqlite_autoindex_knowledge_gap_evidence_1: None
+sqlite_autoindex_knowledge_gap_evidence_2: None
+idx_knowledge_gap_evidence_gap: CREATE INDEX idx_knowledge_gap_evidence_gap
+    ON knowledge_gap_evidence(gap_id, created_at DESC)
+
+FOREIGN KEYS:
+query_log_id -> query_logs.query_log_id (ON DELETE CASCADE)
+gap_id -> knowledge_gap_candidates.gap_id (ON DELETE CASCADE)
+--------------------------------------------------------------------------------
+
+TABLE: knowledge_gap_reviews
+ROW COUNT: 0
+
+CREATE SQL:
+CREATE TABLE knowledge_gap_reviews (
+    review_id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    gap_id           TEXT NOT NULL,
+    admin_id         TEXT,
+    admin_name       TEXT NOT NULL,
+    action           TEXT NOT NULL,
+    old_status       TEXT,
+    new_status       TEXT,
+    notes            TEXT,
+    created_at       TEXT NOT NULL,
+    FOREIGN KEY (gap_id) REFERENCES knowledge_gap_candidates(gap_id) ON DELETE CASCADE
+)
+
+INDEXES:
+idx_knowledge_gap_reviews_gap: CREATE INDEX idx_knowledge_gap_reviews_gap
+    ON knowledge_gap_reviews(gap_id, created_at DESC)
+
+FOREIGN KEYS:
+gap_id -> knowledge_gap_candidates.gap_id (ON DELETE CASCADE)
+--------------------------------------------------------------------------------
+
+TABLE: query_logs
+ROW COUNT: 0
+
+CREATE SQL:
+CREATE TABLE query_logs (
+    query_log_id              TEXT PRIMARY KEY,
+    question_text             TEXT NOT NULL,
+    normalized_question       TEXT NOT NULL,
+    effective_question        TEXT,
+    session_hash              TEXT,
+    domain_status             TEXT NOT NULL DEFAULT 'UNKNOWN'
+                              CHECK (domain_status IN ('IN_DOMAIN', 'UNCERTAIN', 'OUT_OF_DOMAIN', 'UNKNOWN')),
+    domain_confidence         REAL,
+    evidence_status           TEXT NOT NULL DEFAULT 'NOT_EVALUATED'
+                              CHECK (evidence_status IN (
+                                  'SUFFICIENT', 'PARTIAL', 'RELATED_CONTEXT_ONLY',
+                                  'NO_RELEVANT_CONTEXT', 'NOT_EVALUATED'
+                              )),
+    retrieval_status          TEXT,
+    query_scope               TEXT,
+    response_mode             TEXT NOT NULL DEFAULT 'UNKNOWN',
+    response_found            INTEGER NOT NULL DEFAULT 0 CHECK (response_found IN (0, 1)),
+    candidate_id              TEXT,
+    selected_headings_json    TEXT NOT NULL DEFAULT '[]',
+    supported_aspects_json    TEXT NOT NULL DEFAULT '[]',
+    unsupported_aspects_json  TEXT NOT NULL DEFAULT '[]',
+    diagnostics_json          TEXT NOT NULL DEFAULT '{}',
+    created_at                TEXT NOT NULL, source_type TEXT NOT NULL DEFAULT 'LIVE_CHAT'
+    CHECK (source_type IN ('LIVE_CHAT', 'HALLUCINATION_EVALUATION')), source_run_id TEXT, source_case_id TEXT, source_category TEXT, source_language TEXT, retrieval_snapshot_json TEXT NOT NULL DEFAULT '{}', answer_text TEXT,
+    FOREIGN KEY (candidate_id) REFERENCES knowledge_gap_candidates(gap_id) ON DELETE SET NULL
+)
+
+INDEXES:
+sqlite_autoindex_query_logs_1: None
+idx_query_logs_created: CREATE INDEX idx_query_logs_created
+    ON query_logs(created_at DESC)
+idx_query_logs_domain: CREATE INDEX idx_query_logs_domain
+    ON query_logs(domain_status, created_at DESC)
+idx_query_logs_evidence: CREATE INDEX idx_query_logs_evidence
+    ON query_logs(evidence_status, created_at DESC)
+idx_query_logs_candidate: CREATE INDEX idx_query_logs_candidate
+    ON query_logs(candidate_id, created_at DESC)
+idx_query_logs_normalized: CREATE INDEX idx_query_logs_normalized
+    ON query_logs(normalized_question)
+idx_query_logs_source_type_created: CREATE INDEX idx_query_logs_source_type_created
+    ON query_logs(source_type, created_at DESC)
+idx_query_logs_source_run: CREATE INDEX idx_query_logs_source_run
+    ON query_logs(source_run_id, source_case_id)
+idx_query_logs_source_category: CREATE INDEX idx_query_logs_source_category
+    ON query_logs(source_type, source_category, created_at DESC)
+
+FOREIGN KEYS:
+candidate_id -> knowledge_gap_candidates.gap_id (ON DELETE SET NULL)
+--------------------------------------------------------------------------------
+
+TABLE: question_review_queue
+ROW COUNT: 0
+
+CREATE SQL:
+CREATE TABLE question_review_queue (
+    review_id       TEXT PRIMARY KEY,
+    query_log_id    TEXT NOT NULL UNIQUE,
+    review_type     TEXT NOT NULL
+                    CHECK (review_type IN ('UNCERTAIN', 'OUT_OF_DOMAIN')),
+    reason_code     TEXT NOT NULL
+                    CHECK (reason_code IN (
+                        'DOMAIN_UNCERTAIN', 'OUT_OF_DOMAIN',
+                        'PARTIAL_EVIDENCE', 'RELATED_CONTEXT_ONLY',
+                        'NO_RELEVANT_CONTEXT', 'EVIDENCE_NOT_SUFFICIENT'
+                    )),
+    status          TEXT NOT NULL DEFAULT 'PENDING'
+                    CHECK (status IN ('PENDING', 'REVIEWING', 'DATA_ADDED', 'CANCELLED')),
+    admin_note      TEXT,
+    reviewed_by_id  TEXT,
+    reviewed_by_name TEXT,
+    reviewed_at     TEXT,
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL,
+    FOREIGN KEY (query_log_id) REFERENCES query_logs(query_log_id) ON DELETE CASCADE
+)
+
+INDEXES:
+sqlite_autoindex_question_review_queue_1: None
+sqlite_autoindex_question_review_queue_2: None
+idx_question_review_status: CREATE INDEX idx_question_review_status
+    ON question_review_queue(status, updated_at DESC)
+idx_question_review_type: CREATE INDEX idx_question_review_type
+    ON question_review_queue(review_type, status)
+idx_question_review_created: CREATE INDEX idx_question_review_created
+    ON question_review_queue(created_at DESC)
+
+FOREIGN KEYS:
+query_log_id -> query_logs.query_log_id (ON DELETE CASCADE)
+--------------------------------------------------------------------------------
+
+TABLE: subheading_embeddings
+ROW COUNT: 298
+
+CREATE SQL:
+CREATE TABLE subheading_embeddings (
+    subheading_id    TEXT NOT NULL,
+    embedding_model  TEXT NOT NULL,
+    task_type        TEXT NOT NULL DEFAULT '',
+    vector           BLOB NOT NULL,
+    vector_dimension INTEGER NOT NULL CHECK (vector_dimension > 0),
+    input_hash       TEXT NOT NULL,
+    created_at       TEXT NOT NULL,
+    PRIMARY KEY (subheading_id, embedding_model, task_type),
+    FOREIGN KEY (subheading_id) REFERENCES subheadings(subheading_id) ON DELETE CASCADE
+)
+
+INDEXES:
+sqlite_autoindex_subheading_embeddings_1: None
+idx_subheading_embeddings_model: CREATE INDEX idx_subheading_embeddings_model
+    ON subheading_embeddings(embedding_model)
+
+FOREIGN KEYS:
+subheading_id -> subheadings.subheading_id (ON DELETE CASCADE)
+--------------------------------------------------------------------------------
+
+TABLE: subheadings
+ROW COUNT: 282
+
+CREATE SQL:
+CREATE TABLE subheadings (
+    subheading_id   TEXT PRIMARY KEY,
+    heading_id      TEXT NOT NULL,
+    subheading_text TEXT NOT NULL,
+    normalized_text TEXT NOT NULL,
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL, embedding_input_hash TEXT,
+    FOREIGN KEY (heading_id) REFERENCES headings(heading_id) ON DELETE RESTRICT,
+    UNIQUE (heading_id, normalized_text),
+    UNIQUE (subheading_id, heading_id)
+)
+
+INDEXES:
+sqlite_autoindex_subheadings_1: None
+sqlite_autoindex_subheadings_2: None
+sqlite_autoindex_subheadings_3: None
+idx_subheadings_heading: CREATE INDEX idx_subheadings_heading
+    ON subheadings(heading_id)
+
+FOREIGN KEYS:
+heading_id -> headings.heading_id (ON DELETE RESTRICT)
+--------------------------------------------------------------------------------
+
+TRIGGERS:
+
+trg_audit_logs_no_delete:
+CREATE TRIGGER trg_audit_logs_no_delete
+BEFORE DELETE ON audit_logs
+BEGIN
+    SELECT RAISE(ABORT, 'audit_logs bersifat append-only dan tidak boleh dihapus');
+END
+
+trg_audit_logs_no_update:
+CREATE TRIGGER trg_audit_logs_no_update
+BEFORE UPDATE ON audit_logs
+BEGIN
+    SELECT RAISE(ABORT, 'audit_logs bersifat append-only dan tidak boleh diubah');
+END
+
+INTEGRITY CHECK: ok
+FOREIGN KEY ERRORS: 0
