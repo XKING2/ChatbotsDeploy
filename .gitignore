@@ -1,21 +1,57 @@
-.env
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Virtual environments
 venv/
 .venv/
-__pycache__/
-*.pyc
-*.db
-instance/
-uploads/
-.DS_Store
-# Vercel / secrets / local database files
+env/
+
+# Secrets
 .env
 .env.*
 !.env.example
-.vercel/
-*.rar
+
+# Runtime state and local databases
+instance/
+uploads/
+data/
 *.sqlite
 *.sqlite3
 *.sqlite3-*
 *.db
 *.dump
+*.wal
+*.shm
+embedding_state.json
+embedding_cache.sqlite3
+
+# Archives and backups
+*.rar
+*.zip
 *.bak
+Backup/
+_postgres_review/
+
+# Generated data and reports
+*.xlsx
+*.csv
+*.jsonl
+master_verification_report_*.txt
+sqlite_migration_audit.json
+
+# Vercel
+.vercel/
+
+# OS/editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

@@ -1,27 +1,46 @@
-# Secrets, archives, databases, and developer-only data
+# Secret and local environment files
 .env
 .env.*
 !.env.example
-.env.rar
-*.rar
-*.zip
-*.sqlite
-*.sqlite3
-*.sqlite3-*
-*.db
-*.dump
-*.bak
 
+# Data and database artifacts
 data/
 Backup/
 _postgres_review/
+**/*.sqlite
+**/*.sqlite3
+**/*.sqlite3-*
+**/*.db
+**/*.dump
+**/*.wal
+**/*.shm
+**/*.rar
+**/*.zip
+**/*.bak
+
+# Evaluation, test and developer-only files
 ragas_eval/
-venv/
-.venv/
-__pycache__/
-**/__pycache__/
 **/test_*.py
 **/*_test.py
 **/tests/
+**/__pycache__/
+**/*.pyc
 *.xlsx
 *.csv
+*.jsonl
+*.npy
+*.npz
+*.pickle
+*.pkl
+
+# Diagnostics and local profiles
+diagnose_vercel_sqlalchemy_pool.py
+profile_kanimchat_retrieval_startup.py
+vercel_preflight.py
+master_verification_report_*.txt
+sqlite_migration_audit.json
+
+# Local tooling
+venv/
+.venv/
+.vercel/
