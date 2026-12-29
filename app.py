@@ -98,6 +98,8 @@ app.config.update(
     MAX_CONTENT_LENGTH=51 * 1024 * 1024,
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
+    # Gunakan cookie HTTPS-only pada production Vercel, tetapi jangan mengganggu localhost.
+    SESSION_COOKIE_SECURE=os.getenv("VERCEL", "").strip().lower() in {"1", "true", "yes"},
 )
 
 # Limit each warm serverless instance to one SQLAlchemy connection.
