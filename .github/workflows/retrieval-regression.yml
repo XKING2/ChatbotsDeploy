@@ -38,6 +38,28 @@ jobs:
           node --check static/js/knowledge-gaps.js
           node --check static/js/question-management.js
 
+      - name: Smoke-import Flask app using Vercel runtime settings
+        env:
+          VERCEL: "1"
+          DATA_DIR: /tmp/kanimchat
+          DATABASE_URL: postgresql+psycopg://ci:ci@example.invalid:5432/kanimchat
+          KB_DATABASE_URL: postgresql+psycopg://ci:ci@example.invalid:5432/kanimchat
+          KB_DATABASE_BACKEND: postgres
+          SUPABASE_URL: https://example.supabase.co
+          SUPABASE_SECRET_KEY: ci-placeholder-secret
+          SUPABASE_PUBLISHABLE_KEY: ci-placeholder-publishable
+          SUPABASE_STORAGE_BUCKET: kanimchat-pdf
+          EMBEDDING_MODEL_1: gemini-embedding-001
+          GEMINI_API_KEY: ci-placeholder-key
+          FLASK_SECRET_KEY: ci-only-secret
+          KANIMCHAT_SKIP_STARTUP_SCHEMA_SETUP: "1"
+        run: |
+          python - <<'PY'
+          import app
+          assert app.app.name == "app"
+          print("Vercel Flask import smoke test passed.")
+          PY
+
       - name: Run retrieval, evidence-gate and SQLite migration regression tests
         env:
           PYTHONPATH: .
