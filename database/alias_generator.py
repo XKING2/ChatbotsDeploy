@@ -1,33 +1,13 @@
 import json
 import re
-import threading
-import time
 
-from google import genai
-from google.genai import types
-
-import config
+from LLM.generator import generate_json_content, LLMUnavailableError
 
 # ============================================================
 # CONFIG
 # ============================================================
 
-API_KEYS = list(dict.fromkeys(
-    key.strip()
-    for key in (
-        getattr(config, "GEMINI_API_KEY", None),
-        getattr(config, "GEMINI_API_KEY_2", None),
-    )
-    if isinstance(key, str) and key.strip()
-))
-
-LLM_MODEL = config.LLM_MODEL
 BATCH_SIZE = 20
-MAX_CALLS_BEFORE_COOLDOWN = 5
-COOLDOWN_SECONDS = 90
-MAX_RETRIES_PER_KEY = 3
-INITIAL_RETRY_DELAY = 4
-MAX_RETRY_DELAY = 30
 MAX_ALIASES = 20
 
 ALIAS_LANGUAGES = [
@@ -172,48 +152,11 @@ Format:
 
 
 # ============================================================
-# GEMINI CLIENT & RATE LIMITER
-# ============================================================
-
-_clients = {}
-_client_lock = threading.Lock()
-_rate_limit_lock = threading.Lock()
-_call_count = 0
-_next_allowed_time = 0
+# GEMINI REQUEST POLICY
+# Client, API version, model, key rotation and retries are delegated
+# to LLM.generator so chatbot and alias generation share one policy.
 
 
-def _get_client(api_key):
-    with _client_lock:
-        if api_key not in _clients:
-            _clients[api_key] = genai.Client(api_key=api_key)
-
-        return _clients[api_key]
-
-
-def _wait_and_register_call():
-    global _call_count, _next_allowed_time
-
-    while True:
-        with _rate_limit_lock:
-            now = time.monotonic()
-
-            if now < _next_allowed_time:
-                wait_time = _next_allowed_time - now
-
-            elif _call_count >= MAX_CALLS_BEFORE_COOLDOWN:
-                _call_count = 0
-                _next_allowed_time = now + COOLDOWN_SECONDS
-                wait_time = COOLDOWN_SECONDS
-                print(f"[ALIAS] Cooldown {COOLDOWN_SECONDS} detik.")
-
-            else:
-                _call_count += 1
-                return
-
-        time.sleep(wait_time)
-
-
-# ============================================================
 # ERROR HANDLING
 # ============================================================
 
@@ -289,73 +232,16 @@ def _clean_json_response(response_text):
 
 
 def _generate_content_with_failover(prompt):
-    if not API_KEYS:
-        print("[ALIAS] Tidak ada Gemini API key tersedia.")
+    # Use exactly the same model, API version and API-key policy as chat.
+    try:
+        response_text = generate_json_content(prompt)
+        return _clean_json_response(response_text)
+    except LLMUnavailableError as error:
+        print(f"[ALIAS] Generator LLM utama tidak tersedia: {error}")
         return None
-
-    request_config = types.GenerateContentConfig(
-        response_mime_type="application/json",
-        automatic_function_calling=types.AutomaticFunctionCallingConfig(
-            disable=True
-        ),
-        temperature=0.2,
-    )
-
-    for key_index, api_key in enumerate(API_KEYS):
-        client = _get_client(api_key)
-
-        print(
-            f"[ALIAS] Menggunakan API key "
-            f"{key_index + 1}/{len(API_KEYS)}"
-        )
-
-        for attempt in range(MAX_RETRIES_PER_KEY):
-            try:
-                _wait_and_register_call()
-
-                response = client.models.generate_content(
-                    model=LLM_MODEL,
-                    contents=prompt,
-                    config=request_config,
-                )
-
-                result = _clean_json_response(response.text)
-
-                if result is None:
-                    print("[ALIAS] Respons Gemini bukan JSON valid.")
-                    break
-
-                return result
-
-            except Exception as error:
-                print(f"[ALIAS] Request gagal: {error}")
-
-                if not _is_retryable_error(error):
-                    print(
-                        "[ALIAS] Error tidak dapat di-retry. "
-                        "Mencoba API key berikutnya."
-                    )
-                    break
-
-                if attempt == MAX_RETRIES_PER_KEY - 1:
-                    print(
-                        "[ALIAS] Batas retry tercapai. "
-                        "Mencoba API key berikutnya."
-                    )
-                    break
-
-                wait_time = _retry_delay(attempt, error)
-
-                print(
-                    f"[ALIAS] Retry {attempt + 1}/"
-                    f"{MAX_RETRIES_PER_KEY - 1} dalam {wait_time} detik."
-                )
-
-                time.sleep(wait_time)
-
-    print("[ALIAS] Semua API key gagal menghasilkan respons.")
-
-    return None
+    except Exception as error:
+        print(f"[ALIAS] Gagal menghasilkan alias: {type(error).__name__}: {error}")
+        return None
 
 
 # ============================================================

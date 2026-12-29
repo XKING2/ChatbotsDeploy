@@ -24,6 +24,7 @@ from typing import Any, Iterator
 # config.py berada di folder utama KanimChatbots dan menentukan DATA_DIR serta
 # KNOWLEDGE_DB_PATH. Dengan begitu lokasi tidak bergantung pada posisi file ini.
 from config import KNOWLEDGE_DB_PATH
+from .postgres_compat import PostgreSQLConnection, connect_postgres, is_postgres_target
 
 DB_PATH = Path(KNOWLEDGE_DB_PATH).expanduser()
 SCHEMA_VERSION = 6
@@ -257,8 +258,17 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
-def connect(db_path: str | Path | None = None) -> sqlite3.Connection:
-    """Membuka koneksi dengan foreign key dan timeout aktif."""
+def connect(db_path: str | Path | None = None):
+    """Membuka koneksi KB sesuai backend yang diaktifkan.
+
+    SQLite tetap menjadi default dan tetap dipakai unit test yang memberikan
+    path sementara. PostgreSQL hanya dipakai untuk path KB default ketika
+    KB_DATABASE_BACKEND=postgres.
+    """
+    if is_postgres_target(db_path, DB_PATH):
+        from config import KB_DATABASE_URL
+        return connect_postgres(KB_DATABASE_URL)
+
     target = str(db_path or DB_PATH)
     if target != ":memory:":
         Path(target).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)
@@ -781,6 +791,36 @@ def initialize_database(
     backup_before_migration: bool = True,
 ) -> Path | str:
     """Membuat schema baru atau menaikkan database lama tanpa menghapus data."""
+    if is_postgres_target(db_path, DB_PATH):
+        conn = connect(db_path)
+        try:
+            actual = {
+                str(row[0])
+                for row in conn.execute(
+                    "SELECT table_name FROM information_schema.tables "
+                    "WHERE table_schema = ? AND table_type = 'BASE TABLE'",
+                    ("kb",),
+                ).fetchall()
+            }
+            required = {
+                "documents", "headings", "document_headings", "subheadings",
+                "document_subheadings", "chunks", "chunk_embeddings",
+                "ingestion_batches", "audit_logs", "aliases",
+                "heading_embeddings", "subheading_embeddings", "alias_embeddings",
+                "knowledge_gap_candidates", "knowledge_gap_evidence",
+                "knowledge_gap_reviews", "query_logs", "question_review_queue",
+                "answered_questions", "document_upload_staging",
+            }
+            missing = sorted(required - actual)
+            if missing:
+                raise RuntimeError(
+                    "Schema PostgreSQL kb belum lengkap. Tabel hilang: "
+                    + ", ".join(missing)
+                )
+        finally:
+            conn.close()
+        return DB_PATH
+
     target = str(db_path or DB_PATH)
     if backup_before_migration:
         create_schema_backup(target)
@@ -803,7 +843,7 @@ def initialize_database(
 @contextmanager
 def transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
     """Transaksi eksplisit; perubahan data dan audit log harus satu transaksi."""
-    conn.execute("BEGIN IMMEDIATE")
+    conn.execute("BEGIN" if getattr(conn, "is_postgres", False) else "BEGIN IMMEDIATE")
     try:
         yield conn
         conn.commit()
@@ -855,7 +895,8 @@ def write_audit_log(
                entity_type, entity_id, document_id, batch_id,
                changed_fields, old_values, new_values,
                description, created_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           RETURNING audit_id""",
         (
             None if actor_id is None else str(actor_id),
             actor_name.strip(),
@@ -872,7 +913,8 @@ def write_audit_log(
             utc_now(),
         ),
     )
-    return int(cursor.lastrowid)
+    inserted = cursor.fetchone()
+    return int(inserted["audit_id"] if hasattr(inserted, "keys") else inserted[0])
 
 
 if __name__ == "__main__":

@@ -559,28 +559,42 @@
     async function uploadStaged(event) {
         event.preventDefault();
         const form = $("#kgStagingForm");
-        const file = $("#kgStagingFile").files[0];
+        const file = $("#kgStagingFile")?.files?.[0];
         if (!file) return notify("warning", "Pilih PDF", "Pilih dokumen sumber resmi terlebih dahulu.");
         if (!file.name.toLowerCase().endsWith(".pdf") || file.size <= 0 || file.size > 50 * 1024 * 1024) {
             return notify("error", "File tidak valid", "PDF harus lebih dari 0 byte dan maksimal 50 MB.");
         }
         const button = $("#kgUploadButton");
-        button.disabled = true;
-        button.textContent = "Mengunggah…";
+        const originalLabel = button?.textContent || "Masukkan ke antrean review";
+        if (button) button.disabled = true;
         try {
-            const response = await fetch(API + "/staged-documents", {
-                method: "POST", credentials: "same-origin", body: new FormData(form),
+            const gapId = form?.querySelector('[name="gap_id"]')?.value || "";
+            const signed = await window.KanimSupabaseUpload.upload(
+                file,
+                API + "/staged-documents/upload-url",
+                { filename: file.name, file_size_bytes: file.size, gap_id: gapId },
+                percentage => { if (button) button.textContent = `Mengunggah PDF ke Storage ${percentage}%`; },
+            );
+            if (button) button.textContent = "Memverifikasi PDF dan menyimpan antrean…";
+            const data = await api("/staged-documents", {
+                method: "POST",
+                body: JSON.stringify({
+                    staging_id: signed.staging_id,
+                    filename: file.name,
+                    file_size_bytes: file.size,
+                    gap_id: gapId,
+                }),
             });
-            const data = await response.json();
-            if (!response.ok || data.success === false) throw new Error(data.message || "Upload gagal.");
             form.reset();
             await Promise.all([loadSummary(), loadStaged(), loadCandidates()]);
             notify("success", "PDF masuk antrean review", data.message);
         } catch (error) {
             notify("error", "Gagal mengunggah PDF", error.message);
         } finally {
-            button.disabled = false;
-            button.textContent = "Masukkan ke antrean review";
+            if (button) {
+                button.disabled = false;
+                button.textContent = originalLabel;
+            }
         }
     }
 

@@ -1,0 +1,1064 @@
+{
+  "project_root": "C:\\Users\\IT\\Documents\\KanimChat",
+  "data_dir": "C:\\Users\\IT\\Documents\\KanimChat\\data",
+  "application_database_config": {
+    "configured": true,
+    "driver": "sqlite",
+    "backend": "sqlite",
+    "host": null,
+    "database": "chat.db",
+    "username_present": false,
+    "password_present": false,
+    "sqlite_path": "C:\\Users\\IT\\Documents\\KanimChat\\chat.db"
+  },
+  "expected_knowledge_base_path": "C:\\Users\\IT\\Documents\\KanimChat\\data\\Knowladge_base\\knowledge_base.sqlite3",
+  "databases": [
+    {
+      "path": "C:\\Users\\IT\\Documents\\KanimChat\\Backup\\embedding_cache.sqlite3",
+      "size_bytes": 43679744,
+      "wal_size_bytes": 0,
+      "shm_size_bytes": 0,
+      "tables": [
+        {
+          "name": "vec",
+          "sql": "CREATE TABLE vec (key TEXT PRIMARY KEY, blob BLOB NOT NULL)"
+        }
+      ],
+      "indexes": [],
+      "triggers": [],
+      "row_counts": {
+        "vec": 3390
+      },
+      "user_version": 0,
+      "journal_mode": "delete",
+      "integrity_check": "ok",
+      "foreign_key_check_errors": 0,
+      "table_count": 1,
+      "total_rows": 3390
+    },
+    {
+      "path": "C:\\Users\\IT\\Documents\\KanimChat\\Backup\\knowledge_base_before_single_master_20261216.sqlite3",
+      "size_bytes": 53948416,
+      "wal_size_bytes": 0,
+      "shm_size_bytes": 0,
+      "tables": [
+        {
+          "name": "alias_embeddings",
+          "sql": "CREATE TABLE alias_embeddings (\n    alias_id         TEXT NOT NULL,\n    embedding_model  TEXT NOT NULL,\n    task_type        TEXT NOT NULL DEFAULT '',\n    vector           BLOB NOT NULL,\n    vector_dimension INTEGER NOT NULL CHECK (vector_dimension > 0),\n    input_hash       TEXT NOT NULL,\n    created_at       TEXT NOT NULL,\n    PRIMARY KEY (alias_id, embedding_model, task_type),\n    FOREIGN KEY (alias_id) REFERENCES aliases(alias_id) ON DELETE CASCADE\n)"
+        },
+        {
+          "name": "aliases",
+          "sql": "CREATE TABLE aliases (\n    alias_id              TEXT PRIMARY KEY,\n    alias_scope           TEXT NOT NULL\n                          CHECK (alias_scope IN ('HEADING', 'SUBHEADING')),\n    heading_id            TEXT NOT NULL,\n    subheading_id         TEXT,\n    alias_text            TEXT NOT NULL,\n    normalized_text       TEXT NOT NULL,\n    embedding_input_hash  TEXT,\n    created_at            TEXT NOT NULL,\n    updated_at            TEXT NOT NULL,\n    FOREIGN KEY (heading_id) REFERENCES headings(heading_id) ON DELETE CASCADE,\n    FOREIGN KEY (subheading_id, heading_id)\n        REFERENCES subheadings(subheading_id, heading_id) ON DELETE CASCADE,\n    CHECK (\n        (alias_scope = 'HEADING' AND subheading_id IS NULL) OR\n        (alias_scope = 'SUBHEADING' AND subheading_id IS NOT NULL)\n    )\n)"
+        },
+        {
+          "name": "audit_logs",
+          "sql": "CREATE TABLE audit_logs (\n    audit_id       INTEGER PRIMARY KEY AUTOINCREMENT,\n    actor_id       TEXT,\n    actor_name     TEXT NOT NULL,\n    actor_type     TEXT NOT NULL CHECK (actor_type IN ('ADMIN', 'SYSTEM')),\n    action         TEXT NOT NULL\n                   CHECK (action IN (\n                       'CREATE', 'UPDATE', 'DELETE', 'RESTORE',\n                       'UPLOAD', 'PROCESS', 'REPROCESS', 'ARCHIVE'\n                   )),\n    entity_type    TEXT NOT NULL,\n    entity_id      TEXT NOT NULL,\n    document_id    TEXT,\n    batch_id       TEXT,\n    changed_fields TEXT NOT NULL DEFAULT '[]',\n    old_values     TEXT NOT NULL DEFAULT '{}',\n    new_values     TEXT NOT NULL DEFAULT '{}',\n    description    TEXT NOT NULL,\n    created_at     TEXT NOT NULL\n    -- document_id dan batch_id sengaja tanpa FOREIGN KEY agar catatan audit\n    -- tetap utuh ketika dokumen/batch sumber dihapus.\n)"
+        },
+        {
+          "name": "chunk_embeddings",
+          "sql": "CREATE TABLE chunk_embeddings (\n    chunk_id          TEXT NOT NULL,\n    embedding_model   TEXT NOT NULL,\n    task_type         TEXT NOT NULL DEFAULT '',\n    vector            BLOB NOT NULL,\n    vector_dimension  INTEGER NOT NULL CHECK (vector_dimension > 0),\n    input_hash        TEXT NOT NULL,\n    created_at        TEXT NOT NULL,\n    PRIMARY KEY (chunk_id, embedding_model, task_type),\n    FOREIGN KEY (chunk_id) REFERENCES chunks(chunk_id) ON DELETE CASCADE\n)"
+        },
+        {
+          "name": "chunks",
+          "sql": "CREATE TABLE chunks (\n    chunk_id                TEXT PRIMARY KEY,\n    document_subheading_id  TEXT NOT NULL,\n    chunk_index             INTEGER NOT NULL CHECK (chunk_index > 0),\n    total_chunks            INTEGER NOT NULL CHECK (total_chunks > 0),\n    display_text            TEXT NOT NULL,\n    retrieval_text          TEXT NOT NULL,\n    content_hash            TEXT NOT NULL,\n    embedding_input_hash    TEXT NOT NULL,\n    page_start              INTEGER CHECK (page_start IS NULL OR page_start > 0),\n    page_end                INTEGER CHECK (page_end IS NULL OR page_end > 0),\n    created_at              TEXT NOT NULL,\n    updated_at              TEXT NOT NULL,\n    FOREIGN KEY (document_subheading_id)\n        REFERENCES document_subheadings(document_subheading_id) ON DELETE CASCADE,\n    UNIQUE (document_subheading_id, chunk_index),\n    CHECK (page_start IS NULL OR page_end IS NULL OR page_end >= page_start)\n)"
+        },
+        {
+          "name": "document_headings",
+          "sql": "CREATE TABLE document_headings (\n    document_heading_id TEXT PRIMARY KEY,\n    document_id         TEXT NOT NULL,\n    heading_id          TEXT NOT NULL,\n    occurrence_no       INTEGER NOT NULL DEFAULT 1 CHECK (occurrence_no > 0),\n    display_order       INTEGER NOT NULL CHECK (display_order > 0),\n    page_start          INTEGER CHECK (page_start IS NULL OR page_start > 0),\n    page_end            INTEGER CHECK (page_end IS NULL OR page_end > 0),\n    created_at          TEXT NOT NULL,\n    FOREIGN KEY (document_id) REFERENCES documents(document_id) ON DELETE CASCADE,\n    FOREIGN KEY (heading_id) REFERENCES headings(heading_id) ON DELETE RESTRICT,\n    UNIQUE (document_id, display_order),\n    UNIQUE (document_id, heading_id, occurrence_no),\n    UNIQUE (document_heading_id, heading_id),\n    CHECK (page_start IS NULL OR page_end IS NULL OR page_end >= page_start)\n)"
+        },
+        {
+          "name": "document_subheadings",
+          "sql": "CREATE TABLE document_subheadings (\n    document_subheading_id TEXT PRIMARY KEY,\n    document_heading_id    TEXT NOT NULL,\n    subheading_id          TEXT NOT NULL,\n    heading_id             TEXT NOT NULL,\n    occurrence_no          INTEGER NOT NULL DEFAULT 1 CHECK (occurrence_no > 0),\n    display_order          INTEGER NOT NULL CHECK (display_order > 0),\n    page_start             INTEGER CHECK (page_start IS NULL OR page_start > 0),\n    page_end               INTEGER CHECK (page_end IS NULL OR page_end > 0),\n    created_at             TEXT NOT NULL,\n    FOREIGN KEY (document_heading_id, heading_id)\n        REFERENCES document_headings(document_heading_id, heading_id) ON DELETE CASCADE,\n    FOREIGN KEY (subheading_id, heading_id)\n        REFERENCES subheadings(subheading_id, heading_id) ON DELETE RESTRICT,\n    UNIQUE (document_heading_id, display_order),\n    UNIQUE (document_heading_id, subheading_id, occurrence_no),\n    CHECK (page_start IS NULL OR page_end IS NULL OR page_end >= page_start)\n)"
+        },
+        {
+          "name": "documents",
+          "sql": "CREATE TABLE documents (\n    document_id       TEXT PRIMARY KEY,\n    original_filename TEXT NOT NULL,\n    stored_filename   TEXT NOT NULL,\n    file_path         TEXT NOT NULL,\n    file_sha256       TEXT,\n    file_size_bytes   INTEGER CHECK (file_size_bytes IS NULL OR file_size_bytes >= 0),\n    mime_type         TEXT NOT NULL DEFAULT 'application/pdf',\n    status            TEXT NOT NULL DEFAULT 'ACTIVE'\n                      CHECK (status IN ('ACTIVE', 'PROCESSING', 'FAILED', 'ARCHIVED')),\n    uploaded_by_id    TEXT,\n    uploaded_by_name  TEXT,\n    created_at        TEXT NOT NULL,\n    updated_at        TEXT NOT NULL\n)"
+        },
+        {
+          "name": "heading_embeddings",
+          "sql": "CREATE TABLE heading_embeddings (\n    heading_id       TEXT NOT NULL,\n    embedding_model  TEXT NOT NULL,\n    task_type        TEXT NOT NULL DEFAULT '',\n    vector           BLOB NOT NULL,\n    vector_dimension INTEGER NOT NULL CHECK (vector_dimension > 0),\n    input_hash       TEXT NOT NULL,\n    created_at       TEXT NOT NULL,\n    PRIMARY KEY (heading_id, embedding_model, task_type),\n    FOREIGN KEY (heading_id) REFERENCES headings(heading_id) ON DELETE CASCADE\n)"
+        },
+        {
+          "name": "headings",
+          "sql": "CREATE TABLE headings (\n    heading_id      TEXT PRIMARY KEY,\n    heading_text    TEXT NOT NULL,\n    normalized_text TEXT NOT NULL UNIQUE,\n    created_at      TEXT NOT NULL,\n    updated_at      TEXT NOT NULL\n, embedding_input_hash TEXT)"
+        },
+        {
+          "name": "ingestion_batches",
+          "sql": "CREATE TABLE ingestion_batches (\n    batch_id          TEXT PRIMARY KEY,\n    document_id       TEXT,\n    operation         TEXT NOT NULL\n                      CHECK (operation IN ('UPLOAD', 'UPDATE', 'REPROCESS', 'RESTORE')),\n    status            TEXT NOT NULL DEFAULT 'PENDING'\n                      CHECK (status IN ('PENDING', 'PROCESSING', 'SUCCEEDED', 'PARTIAL', 'FAILED')),\n    started_by_id     TEXT,\n    started_by_name   TEXT NOT NULL,\n    actor_type        TEXT NOT NULL CHECK (actor_type IN ('ADMIN', 'SYSTEM')),\n    started_at        TEXT NOT NULL,\n    finished_at       TEXT,\n    file_hash_before  TEXT,\n    file_hash_after   TEXT,\n    result_summary    TEXT NOT NULL DEFAULT '{}',\n    error_message     TEXT,\n    FOREIGN KEY (document_id) REFERENCES documents(document_id) ON DELETE SET NULL\n)"
+        },
+        {
+          "name": "subheading_embeddings",
+          "sql": "CREATE TABLE subheading_embeddings (\n    subheading_id    TEXT NOT NULL,\n    embedding_model  TEXT NOT NULL,\n    task_type        TEXT NOT NULL DEFAULT '',\n    vector           BLOB NOT NULL,\n    vector_dimension INTEGER NOT NULL CHECK (vector_dimension > 0),\n    input_hash       TEXT NOT NULL,\n    created_at       TEXT NOT NULL,\n    PRIMARY KEY (subheading_id, embedding_model, task_type),\n    FOREIGN KEY (subheading_id) REFERENCES subheadings(subheading_id) ON DELETE CASCADE\n)"
+        },
+        {
+          "name": "subheadings",
+          "sql": "CREATE TABLE subheadings (\n    subheading_id   TEXT PRIMARY KEY,\n    heading_id      TEXT NOT NULL,\n    subheading_text TEXT NOT NULL,\n    normalized_text TEXT NOT NULL,\n    created_at      TEXT NOT NULL,\n    updated_at      TEXT NOT NULL, embedding_input_hash TEXT,\n    FOREIGN KEY (heading_id) REFERENCES headings(heading_id) ON DELETE RESTRICT,\n    UNIQUE (heading_id, normalized_text),\n    UNIQUE (subheading_id, heading_id)\n)"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_alias_embeddings_model",
+          "sql": "CREATE INDEX idx_alias_embeddings_model\n    ON alias_embeddings(embedding_model)"
+        },
+        {
+          "name": "idx_aliases_heading",
+          "sql": "CREATE INDEX idx_aliases_heading\n    ON aliases(heading_id, alias_scope)"
+        },
+        {
+          "name": "idx_aliases_heading_unique",
+          "sql": "CREATE UNIQUE INDEX idx_aliases_heading_unique\n    ON aliases(heading_id, normalized_text)\n    WHERE alias_scope = 'HEADING'"
+        },
+        {
+          "name": "idx_aliases_subheading",
+          "sql": "CREATE INDEX idx_aliases_subheading\n    ON aliases(subheading_id) WHERE subheading_id IS NOT NULL"
+        },
+        {
+          "name": "idx_aliases_subheading_unique",
+          "sql": "CREATE UNIQUE INDEX idx_aliases_subheading_unique\n    ON aliases(subheading_id, normalized_text)\n    WHERE alias_scope = 'SUBHEADING'"
+        },
+        {
+          "name": "idx_audit_logs_actor",
+          "sql": "CREATE INDEX idx_audit_logs_actor\n    ON audit_logs(actor_id, created_at DESC)"
+        },
+        {
+          "name": "idx_audit_logs_batch",
+          "sql": "CREATE INDEX idx_audit_logs_batch\n    ON audit_logs(batch_id)"
+        },
+        {
+          "name": "idx_audit_logs_created_at",
+          "sql": "CREATE INDEX idx_audit_logs_created_at\n    ON audit_logs(created_at DESC)"
+        },
+        {
+          "name": "idx_audit_logs_document",
+          "sql": "CREATE INDEX idx_audit_logs_document\n    ON audit_logs(document_id, created_at DESC)"
+        },
+        {
+          "name": "idx_audit_logs_entity",
+          "sql": "CREATE INDEX idx_audit_logs_entity\n    ON audit_logs(entity_type, entity_id, created_at DESC)"
+        },
+        {
+          "name": "idx_chunk_embeddings_model",
+          "sql": "CREATE INDEX idx_chunk_embeddings_model\n    ON chunk_embeddings(embedding_model)"
+        },
+        {
+          "name": "idx_chunks_content_hash",
+          "sql": "CREATE INDEX idx_chunks_content_hash\n    ON chunks(content_hash)"
+        },
+        {
+          "name": "idx_chunks_document_subheading",
+          "sql": "CREATE INDEX idx_chunks_document_subheading\n    ON chunks(document_subheading_id)"
+        },
+        {
+          "name": "idx_document_headings_document",
+          "sql": "CREATE INDEX idx_document_headings_document\n    ON document_headings(document_id)"
+        },
+        {
+          "name": "idx_document_headings_heading",
+          "sql": "CREATE INDEX idx_document_headings_heading\n    ON document_headings(heading_id)"
+        },
+        {
+          "name": "idx_document_subheadings_parent",
+          "sql": "CREATE INDEX idx_document_subheadings_parent\n    ON document_subheadings(document_heading_id)"
+        },
+        {
+          "name": "idx_document_subheadings_subheading",
+          "sql": "CREATE INDEX idx_document_subheadings_subheading\n    ON document_subheadings(subheading_id)"
+        },
+        {
+          "name": "idx_documents_file_hash",
+          "sql": "CREATE INDEX idx_documents_file_hash\n    ON documents(file_sha256)"
+        },
+        {
+          "name": "idx_documents_status",
+          "sql": "CREATE INDEX idx_documents_status\n    ON documents(status)"
+        },
+        {
+          "name": "idx_heading_embeddings_model",
+          "sql": "CREATE INDEX idx_heading_embeddings_model\n    ON heading_embeddings(embedding_model)"
+        },
+        {
+          "name": "idx_ingestion_batches_document",
+          "sql": "CREATE INDEX idx_ingestion_batches_document\n    ON ingestion_batches(document_id)"
+        },
+        {
+          "name": "idx_ingestion_batches_status",
+          "sql": "CREATE INDEX idx_ingestion_batches_status\n    ON ingestion_batches(status)"
+        },
+        {
+          "name": "idx_subheading_embeddings_model",
+          "sql": "CREATE INDEX idx_subheading_embeddings_model\n    ON subheading_embeddings(embedding_model)"
+        },
+        {
+          "name": "idx_subheadings_heading",
+          "sql": "CREATE INDEX idx_subheadings_heading\n    ON subheadings(heading_id)"
+        }
+      ],
+      "triggers": [
+        {
+          "name": "trg_audit_logs_no_delete",
+          "sql": "CREATE TRIGGER trg_audit_logs_no_delete\nBEFORE DELETE ON audit_logs\nBEGIN\n    SELECT RAISE(ABORT, 'audit_logs bersifat append-only dan tidak boleh dihapus');\nEND"
+        },
+        {
+          "name": "trg_audit_logs_no_update",
+          "sql": "CREATE TRIGGER trg_audit_logs_no_update\nBEFORE UPDATE ON audit_logs\nBEGIN\n    SELECT RAISE(ABORT, 'audit_logs bersifat append-only dan tidak boleh diubah');\nEND"
+        }
+      ],
+      "row_counts": {
+        "alias_embeddings": 2758,
+        "aliases": 2758,
+        "audit_logs": 7095,
+        "chunk_embeddings": 334,
+        "chunks": 334,
+        "document_headings": 21,
+        "document_subheadings": 285,
+        "documents": 3,
+        "heading_embeddings": 17,
+        "headings": 17,
+        "ingestion_batches": 3,
+        "subheading_embeddings": 282,
+        "subheadings": 282
+      },
+      "user_version": 2,
+      "journal_mode": "wal",
+      "integrity_check": "ok",
+      "foreign_key_check_errors": 0,
+      "table_count": 13,
+      "total_rows": 14189
+    },
+    {
+      "path": "C:\\Users\\IT\\Documents\\KanimChat\\data\\chroma_db\\chroma.sqlite3",
+      "size_bytes": 61382656,
+      "wal_size_bytes": 0,
+      "shm_size_bytes": 0,
+      "tables": [
+        {
+          "name": "acquire_write",
+          "sql": "CREATE TABLE acquire_write (\n                id INTEGER PRIMARY KEY,\n                lock_status INTEGER NOT NULL\n            )"
+        },
+        {
+          "name": "collection_metadata",
+          "sql": "CREATE TABLE collection_metadata (\n    collection_id TEXT REFERENCES collections(id) ON DELETE CASCADE,\n    key TEXT NOT NULL,\n    str_value TEXT,\n    int_value INTEGER,\n    float_value REAL, bool_value INTEGER,\n    PRIMARY KEY (collection_id, key)\n)"
+        },
+        {
+          "name": "collections",
+          "sql": "CREATE TABLE \"collections\" (\n    id TEXT PRIMARY KEY, -- unique globally\n    name TEXT NOT NULL, -- unique per database\n    dimension INTEGER,\n    database_id TEXT NOT NULL REFERENCES databases(id) ON DELETE CASCADE, config_json_str TEXT, schema_str TEXT,\n    UNIQUE (name, database_id)\n)"
+        },
+        {
+          "name": "databases",
+          "sql": "CREATE TABLE databases (\n    id TEXT PRIMARY KEY, -- unique globally\n    name TEXT NOT NULL, -- unique per tenant\n    tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,\n    UNIQUE (tenant_id, name) -- Ensure that a tenant has only one database with a given name\n)"
+        },
+        {
+          "name": "embedding_fulltext_search",
+          "sql": "CREATE VIRTUAL TABLE embedding_fulltext_search USING fts5(string_value, tokenize='trigram')"
+        },
+        {
+          "name": "embedding_fulltext_search_config",
+          "sql": "CREATE TABLE 'embedding_fulltext_search_config'(k PRIMARY KEY, v) WITHOUT ROWID"
+        },
+        {
+          "name": "embedding_fulltext_search_content",
+          "sql": "CREATE TABLE 'embedding_fulltext_search_content'(id INTEGER PRIMARY KEY, c0)"
+        },
+        {
+          "name": "embedding_fulltext_search_data",
+          "sql": "CREATE TABLE 'embedding_fulltext_search_data'(id INTEGER PRIMARY KEY, block BLOB)"
+        },
+        {
+          "name": "embedding_fulltext_search_docsize",
+          "sql": "CREATE TABLE 'embedding_fulltext_search_docsize'(id INTEGER PRIMARY KEY, sz BLOB)"
+        },
+        {
+          "name": "embedding_fulltext_search_idx",
+          "sql": "CREATE TABLE 'embedding_fulltext_search_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID"
+        },
+        {
+          "name": "embedding_metadata",
+          "sql": "CREATE TABLE embedding_metadata (\n    id INTEGER REFERENCES embeddings(id),\n    key TEXT NOT NULL,\n    string_value TEXT,\n    int_value INTEGER,\n    float_value REAL, bool_value INTEGER,\n    PRIMARY KEY (id, key)\n)"
+        },
+        {
+          "name": "embedding_metadata_array",
+          "sql": "CREATE TABLE embedding_metadata_array (\n    id INTEGER NOT NULL REFERENCES embeddings(id),\n    key TEXT NOT NULL,\n    string_value TEXT,\n    int_value INTEGER,\n    float_value REAL,\n    bool_value INTEGER\n)"
+        },
+        {
+          "name": "embeddings",
+          "sql": "CREATE TABLE embeddings (\n    id INTEGER PRIMARY KEY,\n    segment_id TEXT NOT NULL,\n    embedding_id TEXT NOT NULL,\n    seq_id BLOB NOT NULL,\n    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,\n    UNIQUE (segment_id, embedding_id)\n)"
+        },
+        {
+          "name": "embeddings_queue",
+          "sql": "CREATE TABLE embeddings_queue (\n    seq_id INTEGER PRIMARY KEY,\n    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,\n    operation INTEGER NOT NULL,\n    topic TEXT NOT NULL,\n    id TEXT NOT NULL,\n    vector BLOB,\n    encoding TEXT,\n    metadata TEXT\n)"
+        },
+        {
+          "name": "embeddings_queue_config",
+          "sql": "CREATE TABLE embeddings_queue_config (\n    id INTEGER PRIMARY KEY,\n    config_json_str TEXT\n)"
+        },
+        {
+          "name": "maintenance_log",
+          "sql": "CREATE TABLE maintenance_log (\n  id INT PRIMARY KEY,\n  timestamp INT NOT NULL,\n  operation TEXT NOT NULL\n)"
+        },
+        {
+          "name": "max_seq_id",
+          "sql": "CREATE TABLE max_seq_id (\n    segment_id TEXT PRIMARY KEY,\n    seq_id INTEGER)"
+        },
+        {
+          "name": "migrations",
+          "sql": "CREATE TABLE migrations (\n                dir TEXT NOT NULL,\n                version INTEGER NOT NULL,\n                filename TEXT NOT NULL,\n                sql TEXT NOT NULL,\n                hash TEXT NOT NULL,\n                PRIMARY KEY (dir, version)\n            )"
+        },
+        {
+          "name": "segment_metadata",
+          "sql": "CREATE TABLE segment_metadata (\n    segment_id TEXT  REFERENCES segments(id) ON DELETE CASCADE,\n    key TEXT NOT NULL,\n    str_value TEXT,\n    int_value INTEGER,\n    float_value REAL, bool_value INTEGER,\n    PRIMARY KEY (segment_id, key)\n)"
+        },
+        {
+          "name": "segments",
+          "sql": "CREATE TABLE \"segments\" (\n    id TEXT PRIMARY KEY,\n    type TEXT NOT NULL,\n    scope TEXT NOT NULL,\n    collection TEXT REFERENCES collection(id) NOT NULL\n)"
+        },
+        {
+          "name": "tenants",
+          "sql": "CREATE TABLE tenants (\n    id TEXT PRIMARY KEY,\n    UNIQUE (id)\n)"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "embedding_metadata_array_id_key",
+          "sql": "CREATE INDEX embedding_metadata_array_id_key\n    ON embedding_metadata_array (id, key)"
+        },
+        {
+          "name": "embedding_metadata_array_key_float",
+          "sql": "CREATE INDEX embedding_metadata_array_key_float\n    ON embedding_metadata_array (key, float_value) WHERE float_value IS NOT NULL"
+        },
+        {
+          "name": "embedding_metadata_array_key_int",
+          "sql": "CREATE INDEX embedding_metadata_array_key_int\n    ON embedding_metadata_array (key, int_value) WHERE int_value IS NOT NULL"
+        },
+        {
+          "name": "embedding_metadata_array_key_string",
+          "sql": "CREATE INDEX embedding_metadata_array_key_string\n    ON embedding_metadata_array (key, string_value) WHERE string_value IS NOT NULL"
+        },
+        {
+          "name": "embedding_metadata_float_value",
+          "sql": "CREATE INDEX embedding_metadata_float_value ON embedding_metadata (key, float_value) WHERE float_value IS NOT NULL"
+        },
+        {
+          "name": "embedding_metadata_int_value",
+          "sql": "CREATE INDEX embedding_metadata_int_value ON embedding_metadata (key, int_value) WHERE int_value IS NOT NULL"
+        },
+        {
+          "name": "embedding_metadata_string_value",
+          "sql": "CREATE INDEX embedding_metadata_string_value ON embedding_metadata (key, string_value) WHERE string_value IS NOT NULL"
+        }
+      ],
+      "triggers": [],
+      "row_counts": {
+        "acquire_write": 104,
+        "collection_metadata": 6,
+        "collections": 6,
+        "databases": 1,
+        "embedding_fulltext_search": 6783,
+        "embedding_fulltext_search_config": 1,
+        "embedding_fulltext_search_content": 6783,
+        "embedding_fulltext_search_data": 1693,
+        "embedding_fulltext_search_docsize": 6783,
+        "embedding_fulltext_search_idx": 1101,
+        "embedding_metadata": 71660,
+        "embedding_metadata_array": 0,
+        "embeddings": 6783,
+        "embeddings_queue": 845,
+        "embeddings_queue_config": 1,
+        "maintenance_log": 0,
+        "max_seq_id": 6,
+        "migrations": 18,
+        "segment_metadata": 0,
+        "segments": 12,
+        "tenants": 1
+      },
+      "user_version": 0,
+      "journal_mode": "delete",
+      "integrity_check": "ok",
+      "foreign_key_check_errors": 12,
+      "table_count": 21,
+      "total_rows": 102587
+    },
+    {
+      "path": "C:\\Users\\IT\\Documents\\KanimChat\\data\\Knowladge_base\\backups\\knowledge_base_before_chroma_migration_20261216_102526.sqlite3",
+      "size_bytes": 262144,
+      "wal_size_bytes": 0,
+      "shm_size_bytes": 0,
+      "tables": [
+        {
+          "name": "alias_embeddings",
+          "sql": "CREATE TABLE alias_embeddings (\n    alias_id         TEXT NOT NULL,\n    embedding_model  TEXT NOT NULL,\n    task_type        TEXT NOT NULL DEFAULT '',\n    vector           BLOB NOT NULL,\n    vector_dimension INTEGER NOT NULL CHECK (vector_dimension > 0),\n    input_hash       TEXT NOT NULL,\n    created_at       TEXT NOT NULL,\n    PRIMARY KEY (alias_id, embedding_model, task_type),\n    FOREIGN KEY (alias_id) REFERENCES aliases(alias_id) ON DELETE CASCADE\n)"
+        },
+        {
+          "name": "aliases",
+          "sql": "CREATE TABLE aliases (\n    alias_id              TEXT PRIMARY KEY,\n    alias_scope           TEXT NOT NULL\n                          CHECK (alias_scope IN ('HEADING', 'SUBHEADING')),\n    heading_id            TEXT NOT NULL,\n    subheading_id         TEXT,\n    alias_text            TEXT NOT NULL,\n    normalized_text       TEXT NOT NULL,\n    embedding_input_hash  TEXT,\n    created_at            TEXT NOT NULL,\n    updated_at            TEXT NOT NULL,\n    FOREIGN KEY (heading_id) REFERENCES headings(heading_id) ON DELETE CASCADE,\n    FOREIGN KEY (subheading_id, heading_id)\n        REFERENCES subheadings(subheading_id, heading_id) ON DELETE CASCADE,\n    CHECK (\n        (alias_scope = 'HEADING' AND subheading_id IS NULL) OR\n        (alias_scope = 'SUBHEADING' AND subheading_id IS NOT NULL)\n    )\n)"
+        },
+        {
+          "name": "audit_logs",
+          "sql": "CREATE TABLE audit_logs (\n    audit_id       INTEGER PRIMARY KEY AUTOINCREMENT,\n    actor_id       TEXT,\n    actor_name     TEXT NOT NULL,\n    actor_type     TEXT NOT NULL CHECK (actor_type IN ('ADMIN', 'SYSTEM')),\n    action         TEXT NOT NULL\n                   CHECK (action IN (\n                       'CREATE', 'UPDATE', 'DELETE', 'RESTORE',\n                       'UPLOAD', 'PROCESS', 'REPROCESS', 'ARCHIVE'\n                   )),\n    entity_type    TEXT NOT NULL,\n    entity_id      TEXT NOT NULL,\n    document_id    TEXT,\n    batch_id       TEXT,\n    changed_fields TEXT NOT NULL DEFAULT '[]',\n    old_values     TEXT NOT NULL DEFAULT '{}',\n    new_values     TEXT NOT NULL DEFAULT '{}',\n    description    TEXT NOT NULL,\n    created_at     TEXT NOT NULL\n    -- document_id dan batch_id sengaja tanpa FOREIGN KEY agar catatan audit\n    -- tetap utuh ketika dokumen/batch sumber dihapus.\n)"
+        },
+        {
+          "name": "chunk_embeddings",
+          "sql": "CREATE TABLE chunk_embeddings (\n    chunk_id          TEXT NOT NULL,\n    embedding_model   TEXT NOT NULL,\n    task_type         TEXT NOT NULL DEFAULT '',\n    vector            BLOB NOT NULL,\n    vector_dimension  INTEGER NOT NULL CHECK (vector_dimension > 0),\n    input_hash        TEXT NOT NULL,\n    created_at        TEXT NOT NULL,\n    PRIMARY KEY (chunk_id, embedding_model, task_type),\n    FOREIGN KEY (chunk_id) REFERENCES chunks(chunk_id) ON DELETE CASCADE\n)"
+        },
+        {
+          "name": "chunks",
+          "sql": "CREATE TABLE chunks (\n    chunk_id                TEXT PRIMARY KEY,\n    document_subheading_id  TEXT NOT NULL,\n    chunk_index             INTEGER NOT NULL CHECK (chunk_index > 0),\n    total_chunks            INTEGER NOT NULL CHECK (total_chunks > 0),\n    display_text            TEXT NOT NULL,\n    retrieval_text          TEXT NOT NULL,\n    content_hash            TEXT NOT NULL,\n    embedding_input_hash    TEXT NOT NULL,\n    page_start              INTEGER CHECK (page_start IS NULL OR page_start > 0),\n    page_end                INTEGER CHECK (page_end IS NULL OR page_end > 0),\n    created_at              TEXT NOT NULL,\n    updated_at              TEXT NOT NULL,\n    FOREIGN KEY (document_subheading_id)\n        REFERENCES document_subheadings(document_subheading_id) ON DELETE CASCADE,\n    UNIQUE (document_subheading_id, chunk_index),\n    CHECK (page_start IS NULL OR page_end IS NULL OR page_end >= page_start)\n)"
+        },
+        {
+          "name": "document_headings",
+          "sql": "CREATE TABLE document_headings (\n    document_heading_id TEXT PRIMARY KEY,\n    document_id         TEXT NOT NULL,\n    heading_id          TEXT NOT NULL,\n    occurrence_no       INTEGER NOT NULL DEFAULT 1 CHECK (occurrence_no > 0),\n    display_order       INTEGER NOT NULL CHECK (display_order > 0),\n    page_start          INTEGER CHECK (page_start IS NULL OR page_start > 0),\n    page_end            INTEGER CHECK (page_end IS NULL OR page_end > 0),\n    created_at          TEXT NOT NULL,\n    FOREIGN KEY (document_id) REFERENCES documents(document_id) ON DELETE CASCADE,\n    FOREIGN KEY (heading_id) REFERENCES headings(heading_id) ON DELETE RESTRICT,\n    UNIQUE (document_id, display_order),\n    UNIQUE (document_id, heading_id, occurrence_no),\n    UNIQUE (document_heading_id, heading_id),\n    CHECK (page_start IS NULL OR page_end IS NULL OR page_end >= page_start)\n)"
+        },
+        {
+          "name": "document_subheadings",
+          "sql": "CREATE TABLE document_subheadings (\n    document_subheading_id TEXT PRIMARY KEY,\n    document_heading_id    TEXT NOT NULL,\n    subheading_id          TEXT NOT NULL,\n    heading_id             TEXT NOT NULL,\n    occurrence_no          INTEGER NOT NULL DEFAULT 1 CHECK (occurrence_no > 0),\n    display_order          INTEGER NOT NULL CHECK (display_order > 0),\n    page_start             INTEGER CHECK (page_start IS NULL OR page_start > 0),\n    page_end               INTEGER CHECK (page_end IS NULL OR page_end > 0),\n    created_at             TEXT NOT NULL,\n    FOREIGN KEY (document_heading_id, heading_id)\n        REFERENCES document_headings(document_heading_id, heading_id) ON DELETE CASCADE,\n    FOREIGN KEY (subheading_id, heading_id)\n        REFERENCES subheadings(subheading_id, heading_id) ON DELETE RESTRICT,\n    UNIQUE (document_heading_id, display_order),\n    UNIQUE (document_heading_id, subheading_id, occurrence_no),\n    CHECK (page_start IS NULL OR page_end IS NULL OR page_end >= page_start)\n)"
+        },
+        {
+          "name": "documents",
+          "sql": "CREATE TABLE documents (\n    document_id       TEXT PRIMARY KEY,\n    original_filename TEXT NOT NULL,\n    stored_filename   TEXT NOT NULL,\n    file_path         TEXT NOT NULL,\n    file_sha256       TEXT,\n    file_size_bytes   INTEGER CHECK (file_size_bytes IS NULL OR file_size_bytes >= 0),\n    mime_type         TEXT NOT NULL DEFAULT 'application/pdf',\n    status            TEXT NOT NULL DEFAULT 'ACTIVE'\n                      CHECK (status IN ('ACTIVE', 'PROCESSING', 'FAILED', 'ARCHIVED')),\n    uploaded_by_id    TEXT,\n    uploaded_by_name  TEXT,\n    created_at        TEXT NOT NULL,\n    updated_at        TEXT NOT NULL\n)"
+        },
+        {
+          "name": "heading_embeddings",
+          "sql": "CREATE TABLE heading_embeddings (\n    heading_id       TEXT NOT NULL,\n    embedding_model  TEXT NOT NULL,\n    task_type        TEXT NOT NULL DEFAULT '',\n    vector           BLOB NOT NULL,\n    vector_dimension INTEGER NOT NULL CHECK (vector_dimension > 0),\n    input_hash       TEXT NOT NULL,\n    created_at       TEXT NOT NULL,\n    PRIMARY KEY (heading_id, embedding_model, task_type),\n    FOREIGN KEY (heading_id) REFERENCES headings(heading_id) ON DELETE CASCADE\n)"
+        },
+        {
+          "name": "headings",
+          "sql": "CREATE TABLE headings (\n    heading_id      TEXT PRIMARY KEY,\n    heading_text    TEXT NOT NULL,\n    normalized_text TEXT NOT NULL UNIQUE,\n    created_at      TEXT NOT NULL,\n    updated_at      TEXT NOT NULL\n, embedding_input_hash TEXT)"
+        },
+        {
+          "name": "ingestion_batches",
+          "sql": "CREATE TABLE ingestion_batches (\n    batch_id          TEXT PRIMARY KEY,\n    document_id       TEXT,\n    operation         TEXT NOT NULL\n                      CHECK (operation IN ('UPLOAD', 'UPDATE', 'REPROCESS', 'RESTORE')),\n    status            TEXT NOT NULL DEFAULT 'PENDING'\n                      CHECK (status IN ('PENDING', 'PROCESSING', 'SUCCEEDED', 'PARTIAL', 'FAILED')),\n    started_by_id     TEXT,\n    started_by_name   TEXT NOT NULL,\n    actor_type        TEXT NOT NULL CHECK (actor_type IN ('ADMIN', 'SYSTEM')),\n    started_at        TEXT NOT NULL,\n    finished_at       TEXT,\n    file_hash_before  TEXT,\n    file_hash_after   TEXT,\n    result_summary    TEXT NOT NULL DEFAULT '{}',\n    error_message     TEXT,\n    FOREIGN KEY (document_id) REFERENCES documents(document_id) ON DELETE SET NULL\n)"
+        },
+        {
+          "name": "subheading_embeddings",
+          "sql": "CREATE TABLE subheading_embeddings (\n    subheading_id    TEXT NOT NULL,\n    embedding_model  TEXT NOT NULL,\n    task_type        TEXT NOT NULL DEFAULT '',\n    vector           BLOB NOT NULL,\n    vector_dimension INTEGER NOT NULL CHECK (vector_dimension > 0),\n    input_hash       TEXT NOT NULL,\n    created_at       TEXT NOT NULL,\n    PRIMARY KEY (subheading_id, embedding_model, task_type),\n    FOREIGN KEY (subheading_id) REFERENCES subheadings(subheading_id) ON DELETE CASCADE\n)"
+        },
+        {
+          "name": "subheadings",
+          "sql": "CREATE TABLE subheadings (\n    subheading_id   TEXT PRIMARY KEY,\n    heading_id      TEXT NOT NULL,\n    subheading_text TEXT NOT NULL,\n    normalized_text TEXT NOT NULL,\n    created_at      TEXT NOT NULL,\n    updated_at      TEXT NOT NULL, embedding_input_hash TEXT,\n    FOREIGN KEY (heading_id) REFERENCES headings(heading_id) ON DELETE RESTRICT,\n    UNIQUE (heading_id, normalized_text),\n    UNIQUE (subheading_id, heading_id)\n)"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_alias_embeddings_model",
+          "sql": "CREATE INDEX idx_alias_embeddings_model\n    ON alias_embeddings(embedding_model)"
+        },
+        {
+          "name": "idx_aliases_heading",
+          "sql": "CREATE INDEX idx_aliases_heading\n    ON aliases(heading_id, alias_scope)"
+        },
+        {
+          "name": "idx_aliases_heading_unique",
+          "sql": "CREATE UNIQUE INDEX idx_aliases_heading_unique\n    ON aliases(heading_id, normalized_text)\n    WHERE alias_scope = 'HEADING'"
+        },
+        {
+          "name": "idx_aliases_subheading",
+          "sql": "CREATE INDEX idx_aliases_subheading\n    ON aliases(subheading_id) WHERE subheading_id IS NOT NULL"
+        },
+        {
+          "name": "idx_aliases_subheading_unique",
+          "sql": "CREATE UNIQUE INDEX idx_aliases_subheading_unique\n    ON aliases(subheading_id, normalized_text)\n    WHERE alias_scope = 'SUBHEADING'"
+        },
+        {
+          "name": "idx_audit_logs_actor",
+          "sql": "CREATE INDEX idx_audit_logs_actor\n    ON audit_logs(actor_id, created_at DESC)"
+        },
+        {
+          "name": "idx_audit_logs_batch",
+          "sql": "CREATE INDEX idx_audit_logs_batch\n    ON audit_logs(batch_id)"
+        },
+        {
+          "name": "idx_audit_logs_created_at",
+          "sql": "CREATE INDEX idx_audit_logs_created_at\n    ON audit_logs(created_at DESC)"
+        },
+        {
+          "name": "idx_audit_logs_document",
+          "sql": "CREATE INDEX idx_audit_logs_document\n    ON audit_logs(document_id, created_at DESC)"
+        },
+        {
+          "name": "idx_audit_logs_entity",
+          "sql": "CREATE INDEX idx_audit_logs_entity\n    ON audit_logs(entity_type, entity_id, created_at DESC)"
+        },
+        {
+          "name": "idx_chunk_embeddings_model",
+          "sql": "CREATE INDEX idx_chunk_embeddings_model\n    ON chunk_embeddings(embedding_model)"
+        },
+        {
+          "name": "idx_chunks_content_hash",
+          "sql": "CREATE INDEX idx_chunks_content_hash\n    ON chunks(content_hash)"
+        },
+        {
+          "name": "idx_chunks_document_subheading",
+          "sql": "CREATE INDEX idx_chunks_document_subheading\n    ON chunks(document_subheading_id)"
+        },
+        {
+          "name": "idx_document_headings_document",
+          "sql": "CREATE INDEX idx_document_headings_document\n    ON document_headings(document_id)"
+        },
+        {
+          "name": "idx_document_headings_heading",
+          "sql": "CREATE INDEX idx_document_headings_heading\n    ON document_headings(heading_id)"
+        },
+        {
+          "name": "idx_document_subheadings_parent",
+          "sql": "CREATE INDEX idx_document_subheadings_parent\n    ON document_subheadings(document_heading_id)"
+        },
+        {
+          "name": "idx_document_subheadings_subheading",
+          "sql": "CREATE INDEX idx_document_subheadings_subheading\n    ON document_subheadings(subheading_id)"
+        },
+        {
+          "name": "idx_documents_file_hash",
+          "sql": "CREATE INDEX idx_documents_file_hash\n    ON documents(file_sha256)"
+        },
+        {
+          "name": "idx_documents_status",
+          "sql": "CREATE INDEX idx_documents_status\n    ON documents(status)"
+        },
+        {
+          "name": "idx_heading_embeddings_model",
+          "sql": "CREATE INDEX idx_heading_embeddings_model\n    ON heading_embeddings(embedding_model)"
+        },
+        {
+          "name": "idx_ingestion_batches_document",
+          "sql": "CREATE INDEX idx_ingestion_batches_document\n    ON ingestion_batches(document_id)"
+        },
+        {
+          "name": "idx_ingestion_batches_status",
+          "sql": "CREATE INDEX idx_ingestion_batches_status\n    ON ingestion_batches(status)"
+        },
+        {
+          "name": "idx_subheading_embeddings_model",
+          "sql": "CREATE INDEX idx_subheading_embeddings_model\n    ON subheading_embeddings(embedding_model)"
+        },
+        {
+          "name": "idx_subheadings_heading",
+          "sql": "CREATE INDEX idx_subheadings_heading\n    ON subheadings(heading_id)"
+        }
+      ],
+      "triggers": [
+        {
+          "name": "trg_audit_logs_no_delete",
+          "sql": "CREATE TRIGGER trg_audit_logs_no_delete\nBEFORE DELETE ON audit_logs\nBEGIN\n    SELECT RAISE(ABORT, 'audit_logs bersifat append-only dan tidak boleh dihapus');\nEND"
+        },
+        {
+          "name": "trg_audit_logs_no_update",
+          "sql": "CREATE TRIGGER trg_audit_logs_no_update\nBEFORE UPDATE ON audit_logs\nBEGIN\n    SELECT RAISE(ABORT, 'audit_logs bersifat append-only dan tidak boleh diubah');\nEND"
+        }
+      ],
+      "row_counts": {
+        "alias_embeddings": 0,
+        "aliases": 0,
+        "audit_logs": 1,
+        "chunk_embeddings": 0,
+        "chunks": 0,
+        "document_headings": 0,
+        "document_subheadings": 0,
+        "documents": 0,
+        "heading_embeddings": 0,
+        "headings": 0,
+        "ingestion_batches": 1,
+        "subheading_embeddings": 0,
+        "subheadings": 0
+      },
+      "user_version": 2,
+      "journal_mode": "wal",
+      "integrity_check": "ok",
+      "foreign_key_check_errors": 0,
+      "table_count": 13,
+      "total_rows": 2
+    },
+    {
+      "path": "C:\\Users\\IT\\Documents\\KanimChat\\data\\Knowladge_base\\backups\\knowledge_base_before_chroma_migration_20261216_104620.sqlite3",
+      "size_bytes": 262144,
+      "wal_size_bytes": 0,
+      "shm_size_bytes": 0,
+      "tables": [
+        {
+          "name": "alias_embeddings",
+          "sql": "CREATE TABLE alias_embeddings (\n    alias_id         TEXT NOT NULL,\n    embedding_model  TEXT NOT NULL,\n    task_type        TEXT NOT NULL DEFAULT '',\n    vector           BLOB NOT NULL,\n    vector_dimension INTEGER NOT NULL CHECK (vector_dimension > 0),\n    input_hash       TEXT NOT NULL,\n    created_at       TEXT NOT NULL,\n    PRIMARY KEY (alias_id, embedding_model, task_type),\n    FOREIGN KEY (alias_id) REFERENCES aliases(alias_id) ON DELETE CASCADE\n)"
+        },
+        {
+          "name": "aliases",
+          "sql": "CREATE TABLE aliases (\n    alias_id              TEXT PRIMARY KEY,\n    alias_scope           TEXT NOT NULL\n                          CHECK (alias_scope IN ('HEADING', 'SUBHEADING')),\n    heading_id            TEXT NOT NULL,\n    subheading_id         TEXT,\n    alias_text            TEXT NOT NULL,\n    normalized_text       TEXT NOT NULL,\n    embedding_input_hash  TEXT,\n    created_at            TEXT NOT NULL,\n    updated_at            TEXT NOT NULL,\n    FOREIGN KEY (heading_id) REFERENCES headings(heading_id) ON DELETE CASCADE,\n    FOREIGN KEY (subheading_id, heading_id)\n        REFERENCES subheadings(subheading_id, heading_id) ON DELETE CASCADE,\n    CHECK (\n        (alias_scope = 'HEADING' AND subheading_id IS NULL) OR\n        (alias_scope = 'SUBHEADING' AND subheading_id IS NOT NULL)\n    )\n)"
+        },
+        {
+          "name": "audit_logs",
+          "sql": "CREATE TABLE audit_logs (\n    audit_id       INTEGER PRIMARY KEY AUTOINCREMENT,\n    actor_id       TEXT,\n    actor_name     TEXT NOT NULL,\n    actor_type     TEXT NOT NULL CHECK (actor_type IN ('ADMIN', 'SYSTEM')),\n    action         TEXT NOT NULL\n                   CHECK (action IN (\n                       'CREATE', 'UPDATE', 'DELETE', 'RESTORE',\n                       'UPLOAD', 'PROCESS', 'REPROCESS', 'ARCHIVE'\n                   )),\n    entity_type    TEXT NOT NULL,\n    entity_id      TEXT NOT NULL,\n    document_id    TEXT,\n    batch_id       TEXT,\n    changed_fields TEXT NOT NULL DEFAULT '[]',\n    old_values     TEXT NOT NULL DEFAULT '{}',\n    new_values     TEXT NOT NULL DEFAULT '{}',\n    description    TEXT NOT NULL,\n    created_at     TEXT NOT NULL\n    -- document_id dan batch_id sengaja tanpa FOREIGN KEY agar catatan audit\n    -- tetap utuh ketika dokumen/batch sumber dihapus.\n)"
+        },
+        {
+          "name": "chunk_embeddings",
+          "sql": "CREATE TABLE chunk_embeddings (\n    chunk_id          TEXT NOT NULL,\n    embedding_model   TEXT NOT NULL,\n    task_type         TEXT NOT NULL DEFAULT '',\n    vector            BLOB NOT NULL,\n    vector_dimension  INTEGER NOT NULL CHECK (vector_dimension > 0),\n    input_hash        TEXT NOT NULL,\n    created_at        TEXT NOT NULL,\n    PRIMARY KEY (chunk_id, embedding_model, task_type),\n    FOREIGN KEY (chunk_id) REFERENCES chunks(chunk_id) ON DELETE CASCADE\n)"
+        },
+        {
+          "name": "chunks",
+          "sql": "CREATE TABLE chunks (\n    chunk_id                TEXT PRIMARY KEY,\n    document_subheading_id  TEXT NOT NULL,\n    chunk_index             INTEGER NOT NULL CHECK (chunk_index > 0),\n    total_chunks            INTEGER NOT NULL CHECK (total_chunks > 0),\n    display_text            TEXT NOT NULL,\n    retrieval_text          TEXT NOT NULL,\n    content_hash            TEXT NOT NULL,\n    embedding_input_hash    TEXT NOT NULL,\n    page_start              INTEGER CHECK (page_start IS NULL OR page_start > 0),\n    page_end                INTEGER CHECK (page_end IS NULL OR page_end > 0),\n    created_at              TEXT NOT NULL,\n    updated_at              TEXT NOT NULL,\n    FOREIGN KEY (document_subheading_id)\n        REFERENCES document_subheadings(document_subheading_id) ON DELETE CASCADE,\n    UNIQUE (document_subheading_id, chunk_index),\n    CHECK (page_start IS NULL OR page_end IS NULL OR page_end >= page_start)\n)"
+        },
+        {
+          "name": "document_headings",
+          "sql": "CREATE TABLE document_headings (\n    document_heading_id TEXT PRIMARY KEY,\n    document_id         TEXT NOT NULL,\n    heading_id          TEXT NOT NULL,\n    occurrence_no       INTEGER NOT NULL DEFAULT 1 CHECK (occurrence_no > 0),\n    display_order       INTEGER NOT NULL CHECK (display_order > 0),\n    page_start          INTEGER CHECK (page_start IS NULL OR page_start > 0),\n    page_end            INTEGER CHECK (page_end IS NULL OR page_end > 0),\n    created_at          TEXT NOT NULL,\n    FOREIGN KEY (document_id) REFERENCES documents(document_id) ON DELETE CASCADE,\n    FOREIGN KEY (heading_id) REFERENCES headings(heading_id) ON DELETE RESTRICT,\n    UNIQUE (document_id, display_order),\n    UNIQUE (document_id, heading_id, occurrence_no),\n    UNIQUE (document_heading_id, heading_id),\n    CHECK (page_start IS NULL OR page_end IS NULL OR page_end >= page_start)\n)"
+        },
+        {
+          "name": "document_subheadings",
+          "sql": "CREATE TABLE document_subheadings (\n    document_subheading_id TEXT PRIMARY KEY,\n    document_heading_id    TEXT NOT NULL,\n    subheading_id          TEXT NOT NULL,\n    heading_id             TEXT NOT NULL,\n    occurrence_no          INTEGER NOT NULL DEFAULT 1 CHECK (occurrence_no > 0),\n    display_order          INTEGER NOT NULL CHECK (display_order > 0),\n    page_start             INTEGER CHECK (page_start IS NULL OR page_start > 0),\n    page_end               INTEGER CHECK (page_end IS NULL OR page_end > 0),\n    created_at             TEXT NOT NULL,\n    FOREIGN KEY (document_heading_id, heading_id)\n        REFERENCES document_headings(document_heading_id, heading_id) ON DELETE CASCADE,\n    FOREIGN KEY (subheading_id, heading_id)\n        REFERENCES subheadings(subheading_id, heading_id) ON DELETE RESTRICT,\n    UNIQUE (document_heading_id, display_order),\n    UNIQUE (document_heading_id, subheading_id, occurrence_no),\n    CHECK (page_start IS NULL OR page_end IS NULL OR page_end >= page_start)\n)"
+        },
+        {
+          "name": "documents",
+          "sql": "CREATE TABLE documents (\n    document_id       TEXT PRIMARY KEY,\n    original_filename TEXT NOT NULL,\n    stored_filename   TEXT NOT NULL,\n    file_path         TEXT NOT NULL,\n    file_sha256       TEXT,\n    file_size_bytes   INTEGER CHECK (file_size_bytes IS NULL OR file_size_bytes >= 0),\n    mime_type         TEXT NOT NULL DEFAULT 'application/pdf',\n    status            TEXT NOT NULL DEFAULT 'ACTIVE'\n                      CHECK (status IN ('ACTIVE', 'PROCESSING', 'FAILED', 'ARCHIVED')),\n    uploaded_by_id    TEXT,\n    uploaded_by_name  TEXT,\n    created_at        TEXT NOT NULL,\n    updated_at        TEXT NOT NULL\n)"
+        },
+        {
+          "name": "heading_embeddings",
+          "sql": "CREATE TABLE heading_embeddings (\n    heading_id       TEXT NOT NULL,\n    embedding_model  TEXT NOT NULL,\n    task_type        TEXT NOT NULL DEFAULT '',\n    vector           BLOB NOT NULL,\n    vector_dimension INTEGER NOT NULL CHECK (vector_dimension > 0),\n    input_hash       TEXT NOT NULL,\n    created_at       TEXT NOT NULL,\n    PRIMARY KEY (heading_id, embedding_model, task_type),\n    FOREIGN KEY (heading_id) REFERENCES headings(heading_id) ON DELETE CASCADE\n)"
+        },
+        {
+          "name": "headings",
+          "sql": "CREATE TABLE headings (\n    heading_id      TEXT PRIMARY KEY,\n    heading_text    TEXT NOT NULL,\n    normalized_text TEXT NOT NULL UNIQUE,\n    created_at      TEXT NOT NULL,\n    updated_at      TEXT NOT NULL\n, embedding_input_hash TEXT)"
+        },
+        {
+          "name": "ingestion_batches",
+          "sql": "CREATE TABLE ingestion_batches (\n    batch_id          TEXT PRIMARY KEY,\n    document_id       TEXT,\n    operation         TEXT NOT NULL\n                      CHECK (operation IN ('UPLOAD', 'UPDATE', 'REPROCESS', 'RESTORE')),\n    status            TEXT NOT NULL DEFAULT 'PENDING'\n                      CHECK (status IN ('PENDING', 'PROCESSING', 'SUCCEEDED', 'PARTIAL', 'FAILED')),\n    started_by_id     TEXT,\n    started_by_name   TEXT NOT NULL,\n    actor_type        TEXT NOT NULL CHECK (actor_type IN ('ADMIN', 'SYSTEM')),\n    started_at        TEXT NOT NULL,\n    finished_at       TEXT,\n    file_hash_before  TEXT,\n    file_hash_after   TEXT,\n    result_summary    TEXT NOT NULL DEFAULT '{}',\n    error_message     TEXT,\n    FOREIGN KEY (document_id) REFERENCES documents(document_id) ON DELETE SET NULL\n)"
+        },
+        {
+          "name": "subheading_embeddings",
+          "sql": "CREATE TABLE subheading_embeddings (\n    subheading_id    TEXT NOT NULL,\n    embedding_model  TEXT NOT NULL,\n    task_type        TEXT NOT NULL DEFAULT '',\n    vector           BLOB NOT NULL,\n    vector_dimension INTEGER NOT NULL CHECK (vector_dimension > 0),\n    input_hash       TEXT NOT NULL,\n    created_at       TEXT NOT NULL,\n    PRIMARY KEY (subheading_id, embedding_model, task_type),\n    FOREIGN KEY (subheading_id) REFERENCES subheadings(subheading_id) ON DELETE CASCADE\n)"
+        },
+        {
+          "name": "subheadings",
+          "sql": "CREATE TABLE subheadings (\n    subheading_id   TEXT PRIMARY KEY,\n    heading_id      TEXT NOT NULL,\n    subheading_text TEXT NOT NULL,\n    normalized_text TEXT NOT NULL,\n    created_at      TEXT NOT NULL,\n    updated_at      TEXT NOT NULL, embedding_input_hash TEXT,\n    FOREIGN KEY (heading_id) REFERENCES headings(heading_id) ON DELETE RESTRICT,\n    UNIQUE (heading_id, normalized_text),\n    UNIQUE (subheading_id, heading_id)\n)"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_alias_embeddings_model",
+          "sql": "CREATE INDEX idx_alias_embeddings_model\n    ON alias_embeddings(embedding_model)"
+        },
+        {
+          "name": "idx_aliases_heading",
+          "sql": "CREATE INDEX idx_aliases_heading\n    ON aliases(heading_id, alias_scope)"
+        },
+        {
+          "name": "idx_aliases_heading_unique",
+          "sql": "CREATE UNIQUE INDEX idx_aliases_heading_unique\n    ON aliases(heading_id, normalized_text)\n    WHERE alias_scope = 'HEADING'"
+        },
+        {
+          "name": "idx_aliases_subheading",
+          "sql": "CREATE INDEX idx_aliases_subheading\n    ON aliases(subheading_id) WHERE subheading_id IS NOT NULL"
+        },
+        {
+          "name": "idx_aliases_subheading_unique",
+          "sql": "CREATE UNIQUE INDEX idx_aliases_subheading_unique\n    ON aliases(subheading_id, normalized_text)\n    WHERE alias_scope = 'SUBHEADING'"
+        },
+        {
+          "name": "idx_audit_logs_actor",
+          "sql": "CREATE INDEX idx_audit_logs_actor\n    ON audit_logs(actor_id, created_at DESC)"
+        },
+        {
+          "name": "idx_audit_logs_batch",
+          "sql": "CREATE INDEX idx_audit_logs_batch\n    ON audit_logs(batch_id)"
+        },
+        {
+          "name": "idx_audit_logs_created_at",
+          "sql": "CREATE INDEX idx_audit_logs_created_at\n    ON audit_logs(created_at DESC)"
+        },
+        {
+          "name": "idx_audit_logs_document",
+          "sql": "CREATE INDEX idx_audit_logs_document\n    ON audit_logs(document_id, created_at DESC)"
+        },
+        {
+          "name": "idx_audit_logs_entity",
+          "sql": "CREATE INDEX idx_audit_logs_entity\n    ON audit_logs(entity_type, entity_id, created_at DESC)"
+        },
+        {
+          "name": "idx_chunk_embeddings_model",
+          "sql": "CREATE INDEX idx_chunk_embeddings_model\n    ON chunk_embeddings(embedding_model)"
+        },
+        {
+          "name": "idx_chunks_content_hash",
+          "sql": "CREATE INDEX idx_chunks_content_hash\n    ON chunks(content_hash)"
+        },
+        {
+          "name": "idx_chunks_document_subheading",
+          "sql": "CREATE INDEX idx_chunks_document_subheading\n    ON chunks(document_subheading_id)"
+        },
+        {
+          "name": "idx_document_headings_document",
+          "sql": "CREATE INDEX idx_document_headings_document\n    ON document_headings(document_id)"
+        },
+        {
+          "name": "idx_document_headings_heading",
+          "sql": "CREATE INDEX idx_document_headings_heading\n    ON document_headings(heading_id)"
+        },
+        {
+          "name": "idx_document_subheadings_parent",
+          "sql": "CREATE INDEX idx_document_subheadings_parent\n    ON document_subheadings(document_heading_id)"
+        },
+        {
+          "name": "idx_document_subheadings_subheading",
+          "sql": "CREATE INDEX idx_document_subheadings_subheading\n    ON document_subheadings(subheading_id)"
+        },
+        {
+          "name": "idx_documents_file_hash",
+          "sql": "CREATE INDEX idx_documents_file_hash\n    ON documents(file_sha256)"
+        },
+        {
+          "name": "idx_documents_status",
+          "sql": "CREATE INDEX idx_documents_status\n    ON documents(status)"
+        },
+        {
+          "name": "idx_heading_embeddings_model",
+          "sql": "CREATE INDEX idx_heading_embeddings_model\n    ON heading_embeddings(embedding_model)"
+        },
+        {
+          "name": "idx_ingestion_batches_document",
+          "sql": "CREATE INDEX idx_ingestion_batches_document\n    ON ingestion_batches(document_id)"
+        },
+        {
+          "name": "idx_ingestion_batches_status",
+          "sql": "CREATE INDEX idx_ingestion_batches_status\n    ON ingestion_batches(status)"
+        },
+        {
+          "name": "idx_subheading_embeddings_model",
+          "sql": "CREATE INDEX idx_subheading_embeddings_model\n    ON subheading_embeddings(embedding_model)"
+        },
+        {
+          "name": "idx_subheadings_heading",
+          "sql": "CREATE INDEX idx_subheadings_heading\n    ON subheadings(heading_id)"
+        }
+      ],
+      "triggers": [
+        {
+          "name": "trg_audit_logs_no_delete",
+          "sql": "CREATE TRIGGER trg_audit_logs_no_delete\nBEFORE DELETE ON audit_logs\nBEGIN\n    SELECT RAISE(ABORT, 'audit_logs bersifat append-only dan tidak boleh dihapus');\nEND"
+        },
+        {
+          "name": "trg_audit_logs_no_update",
+          "sql": "CREATE TRIGGER trg_audit_logs_no_update\nBEFORE UPDATE ON audit_logs\nBEGIN\n    SELECT RAISE(ABORT, 'audit_logs bersifat append-only dan tidak boleh diubah');\nEND"
+        }
+      ],
+      "row_counts": {
+        "alias_embeddings": 0,
+        "aliases": 0,
+        "audit_logs": 0,
+        "chunk_embeddings": 0,
+        "chunks": 0,
+        "document_headings": 0,
+        "document_subheadings": 0,
+        "documents": 0,
+        "heading_embeddings": 0,
+        "headings": 0,
+        "ingestion_batches": 0,
+        "subheading_embeddings": 0,
+        "subheadings": 0
+      },
+      "user_version": 2,
+      "journal_mode": "wal",
+      "integrity_check": "ok",
+      "foreign_key_check_errors": 0,
+      "table_count": 13,
+      "total_rows": 0
+    },
+    {
+      "path": "C:\\Users\\IT\\Documents\\KanimChat\\data\\Knowladge_base\\knowledge_base.sqlite3",
+      "size_bytes": 56324096,
+      "wal_size_bytes": 0,
+      "shm_size_bytes": 0,
+      "tables": [
+        {
+          "name": "alias_embeddings",
+          "sql": "CREATE TABLE alias_embeddings (\n    alias_id         TEXT NOT NULL,\n    embedding_model  TEXT NOT NULL,\n    task_type        TEXT NOT NULL DEFAULT '',\n    vector           BLOB NOT NULL,\n    vector_dimension INTEGER NOT NULL CHECK (vector_dimension > 0),\n    input_hash       TEXT NOT NULL,\n    created_at       TEXT NOT NULL,\n    PRIMARY KEY (alias_id, embedding_model, task_type),\n    FOREIGN KEY (alias_id) REFERENCES aliases(alias_id) ON DELETE CASCADE\n)"
+        },
+        {
+          "name": "aliases",
+          "sql": "CREATE TABLE aliases (\n    alias_id              TEXT PRIMARY KEY,\n    alias_scope           TEXT NOT NULL\n                          CHECK (alias_scope IN ('HEADING', 'SUBHEADING')),\n    heading_id            TEXT NOT NULL,\n    subheading_id         TEXT,\n    alias_text            TEXT NOT NULL,\n    normalized_text       TEXT NOT NULL,\n    embedding_input_hash  TEXT,\n    created_at            TEXT NOT NULL,\n    updated_at            TEXT NOT NULL,\n    FOREIGN KEY (heading_id) REFERENCES headings(heading_id) ON DELETE CASCADE,\n    FOREIGN KEY (subheading_id, heading_id)\n        REFERENCES subheadings(subheading_id, heading_id) ON DELETE CASCADE,\n    CHECK (\n        (alias_scope = 'HEADING' AND subheading_id IS NULL) OR\n        (alias_scope = 'SUBHEADING' AND subheading_id IS NOT NULL)\n    )\n)"
+        },
+        {
+          "name": "audit_logs",
+          "sql": "CREATE TABLE audit_logs (\n    audit_id       INTEGER PRIMARY KEY AUTOINCREMENT,\n    actor_id       TEXT,\n    actor_name     TEXT NOT NULL,\n    actor_type     TEXT NOT NULL CHECK (actor_type IN ('ADMIN', 'SYSTEM')),\n    action         TEXT NOT NULL\n                   CHECK (action IN (\n                       'CREATE', 'UPDATE', 'DELETE', 'RESTORE',\n                       'UPLOAD', 'PROCESS', 'REPROCESS', 'ARCHIVE'\n                   )),\n    entity_type    TEXT NOT NULL,\n    entity_id      TEXT NOT NULL,\n    document_id    TEXT,\n    batch_id       TEXT,\n    changed_fields TEXT NOT NULL DEFAULT '[]',\n    old_values     TEXT NOT NULL DEFAULT '{}',\n    new_values     TEXT NOT NULL DEFAULT '{}',\n    description    TEXT NOT NULL,\n    created_at     TEXT NOT NULL\n    -- document_id dan batch_id sengaja tanpa FOREIGN KEY agar catatan audit\n    -- tetap utuh ketika dokumen/batch sumber dihapus.\n)"
+        },
+        {
+          "name": "chunk_embeddings",
+          "sql": "CREATE TABLE chunk_embeddings (\n    chunk_id          TEXT NOT NULL,\n    embedding_model   TEXT NOT NULL,\n    task_type         TEXT NOT NULL DEFAULT '',\n    vector            BLOB NOT NULL,\n    vector_dimension  INTEGER NOT NULL CHECK (vector_dimension > 0),\n    input_hash        TEXT NOT NULL,\n    created_at        TEXT NOT NULL,\n    PRIMARY KEY (chunk_id, embedding_model, task_type),\n    FOREIGN KEY (chunk_id) REFERENCES chunks(chunk_id) ON DELETE CASCADE\n)"
+        },
+        {
+          "name": "chunks",
+          "sql": "CREATE TABLE chunks (\n    chunk_id                TEXT PRIMARY KEY,\n    document_subheading_id  TEXT NOT NULL,\n    chunk_index             INTEGER NOT NULL CHECK (chunk_index > 0),\n    total_chunks            INTEGER NOT NULL CHECK (total_chunks > 0),\n    display_text            TEXT NOT NULL,\n    retrieval_text          TEXT NOT NULL,\n    content_hash            TEXT NOT NULL,\n    embedding_input_hash    TEXT NOT NULL,\n    page_start              INTEGER CHECK (page_start IS NULL OR page_start > 0),\n    page_end                INTEGER CHECK (page_end IS NULL OR page_end > 0),\n    created_at              TEXT NOT NULL,\n    updated_at              TEXT NOT NULL,\n    FOREIGN KEY (document_subheading_id)\n        REFERENCES document_subheadings(document_subheading_id) ON DELETE CASCADE,\n    UNIQUE (document_subheading_id, chunk_index),\n    CHECK (page_start IS NULL OR page_end IS NULL OR page_end >= page_start)\n)"
+        },
+        {
+          "name": "document_headings",
+          "sql": "CREATE TABLE document_headings (\n    document_heading_id TEXT PRIMARY KEY,\n    document_id         TEXT NOT NULL,\n    heading_id          TEXT NOT NULL,\n    occurrence_no       INTEGER NOT NULL DEFAULT 1 CHECK (occurrence_no > 0),\n    display_order       INTEGER NOT NULL CHECK (display_order > 0),\n    page_start          INTEGER CHECK (page_start IS NULL OR page_start > 0),\n    page_end            INTEGER CHECK (page_end IS NULL OR page_end > 0),\n    created_at          TEXT NOT NULL,\n    FOREIGN KEY (document_id) REFERENCES documents(document_id) ON DELETE CASCADE,\n    FOREIGN KEY (heading_id) REFERENCES headings(heading_id) ON DELETE RESTRICT,\n    UNIQUE (document_id, display_order),\n    UNIQUE (document_id, heading_id, occurrence_no),\n    UNIQUE (document_heading_id, heading_id),\n    CHECK (page_start IS NULL OR page_end IS NULL OR page_end >= page_start)\n)"
+        },
+        {
+          "name": "document_subheadings",
+          "sql": "CREATE TABLE document_subheadings (\n    document_subheading_id TEXT PRIMARY KEY,\n    document_heading_id    TEXT NOT NULL,\n    subheading_id          TEXT NOT NULL,\n    heading_id             TEXT NOT NULL,\n    occurrence_no          INTEGER NOT NULL DEFAULT 1 CHECK (occurrence_no > 0),\n    display_order          INTEGER NOT NULL CHECK (display_order > 0),\n    page_start             INTEGER CHECK (page_start IS NULL OR page_start > 0),\n    page_end               INTEGER CHECK (page_end IS NULL OR page_end > 0),\n    created_at             TEXT NOT NULL,\n    FOREIGN KEY (document_heading_id, heading_id)\n        REFERENCES document_headings(document_heading_id, heading_id) ON DELETE CASCADE,\n    FOREIGN KEY (subheading_id, heading_id)\n        REFERENCES subheadings(subheading_id, heading_id) ON DELETE RESTRICT,\n    UNIQUE (document_heading_id, display_order),\n    UNIQUE (document_heading_id, subheading_id, occurrence_no),\n    CHECK (page_start IS NULL OR page_end IS NULL OR page_end >= page_start)\n)"
+        },
+        {
+          "name": "documents",
+          "sql": "CREATE TABLE documents (\n    document_id       TEXT PRIMARY KEY,\n    original_filename TEXT NOT NULL,\n    stored_filename   TEXT NOT NULL,\n    file_path         TEXT NOT NULL,\n    file_sha256       TEXT,\n    file_size_bytes   INTEGER CHECK (file_size_bytes IS NULL OR file_size_bytes >= 0),\n    mime_type         TEXT NOT NULL DEFAULT 'application/pdf',\n    status            TEXT NOT NULL DEFAULT 'ACTIVE'\n                      CHECK (status IN ('ACTIVE', 'PROCESSING', 'FAILED', 'ARCHIVED')),\n    uploaded_by_id    TEXT,\n    uploaded_by_name  TEXT,\n    created_at        TEXT NOT NULL,\n    updated_at        TEXT NOT NULL\n)"
+        },
+        {
+          "name": "heading_embeddings",
+          "sql": "CREATE TABLE heading_embeddings (\n    heading_id       TEXT NOT NULL,\n    embedding_model  TEXT NOT NULL,\n    task_type        TEXT NOT NULL DEFAULT '',\n    vector           BLOB NOT NULL,\n    vector_dimension INTEGER NOT NULL CHECK (vector_dimension > 0),\n    input_hash       TEXT NOT NULL,\n    created_at       TEXT NOT NULL,\n    PRIMARY KEY (heading_id, embedding_model, task_type),\n    FOREIGN KEY (heading_id) REFERENCES headings(heading_id) ON DELETE CASCADE\n)"
+        },
+        {
+          "name": "headings",
+          "sql": "CREATE TABLE headings (\n    heading_id      TEXT PRIMARY KEY,\n    heading_text    TEXT NOT NULL,\n    normalized_text TEXT NOT NULL UNIQUE,\n    created_at      TEXT NOT NULL,\n    updated_at      TEXT NOT NULL\n, embedding_input_hash TEXT)"
+        },
+        {
+          "name": "ingestion_batches",
+          "sql": "CREATE TABLE ingestion_batches (\n    batch_id          TEXT PRIMARY KEY,\n    document_id       TEXT,\n    operation         TEXT NOT NULL\n                      CHECK (operation IN ('UPLOAD', 'UPDATE', 'REPROCESS', 'RESTORE')),\n    status            TEXT NOT NULL DEFAULT 'PENDING'\n                      CHECK (status IN ('PENDING', 'PROCESSING', 'SUCCEEDED', 'PARTIAL', 'FAILED')),\n    started_by_id     TEXT,\n    started_by_name   TEXT NOT NULL,\n    actor_type        TEXT NOT NULL CHECK (actor_type IN ('ADMIN', 'SYSTEM')),\n    started_at        TEXT NOT NULL,\n    finished_at       TEXT,\n    file_hash_before  TEXT,\n    file_hash_after   TEXT,\n    result_summary    TEXT NOT NULL DEFAULT '{}',\n    error_message     TEXT,\n    FOREIGN KEY (document_id) REFERENCES documents(document_id) ON DELETE SET NULL\n)"
+        },
+        {
+          "name": "subheading_embeddings",
+          "sql": "CREATE TABLE subheading_embeddings (\n    subheading_id    TEXT NOT NULL,\n    embedding_model  TEXT NOT NULL,\n    task_type        TEXT NOT NULL DEFAULT '',\n    vector           BLOB NOT NULL,\n    vector_dimension INTEGER NOT NULL CHECK (vector_dimension > 0),\n    input_hash       TEXT NOT NULL,\n    created_at       TEXT NOT NULL,\n    PRIMARY KEY (subheading_id, embedding_model, task_type),\n    FOREIGN KEY (subheading_id) REFERENCES subheadings(subheading_id) ON DELETE CASCADE\n)"
+        },
+        {
+          "name": "subheadings",
+          "sql": "CREATE TABLE subheadings (\n    subheading_id   TEXT PRIMARY KEY,\n    heading_id      TEXT NOT NULL,\n    subheading_text TEXT NOT NULL,\n    normalized_text TEXT NOT NULL,\n    created_at      TEXT NOT NULL,\n    updated_at      TEXT NOT NULL, embedding_input_hash TEXT,\n    FOREIGN KEY (heading_id) REFERENCES headings(heading_id) ON DELETE RESTRICT,\n    UNIQUE (heading_id, normalized_text),\n    UNIQUE (subheading_id, heading_id)\n)"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_alias_embeddings_model",
+          "sql": "CREATE INDEX idx_alias_embeddings_model\n    ON alias_embeddings(embedding_model)"
+        },
+        {
+          "name": "idx_aliases_heading",
+          "sql": "CREATE INDEX idx_aliases_heading\n    ON aliases(heading_id, alias_scope)"
+        },
+        {
+          "name": "idx_aliases_heading_unique",
+          "sql": "CREATE UNIQUE INDEX idx_aliases_heading_unique\n    ON aliases(heading_id, normalized_text)\n    WHERE alias_scope = 'HEADING'"
+        },
+        {
+          "name": "idx_aliases_subheading",
+          "sql": "CREATE INDEX idx_aliases_subheading\n    ON aliases(subheading_id) WHERE subheading_id IS NOT NULL"
+        },
+        {
+          "name": "idx_aliases_subheading_unique",
+          "sql": "CREATE UNIQUE INDEX idx_aliases_subheading_unique\n    ON aliases(subheading_id, normalized_text)\n    WHERE alias_scope = 'SUBHEADING'"
+        },
+        {
+          "name": "idx_audit_logs_actor",
+          "sql": "CREATE INDEX idx_audit_logs_actor\n    ON audit_logs(actor_id, created_at DESC)"
+        },
+        {
+          "name": "idx_audit_logs_batch",
+          "sql": "CREATE INDEX idx_audit_logs_batch\n    ON audit_logs(batch_id)"
+        },
+        {
+          "name": "idx_audit_logs_created_at",
+          "sql": "CREATE INDEX idx_audit_logs_created_at\n    ON audit_logs(created_at DESC)"
+        },
+        {
+          "name": "idx_audit_logs_document",
+          "sql": "CREATE INDEX idx_audit_logs_document\n    ON audit_logs(document_id, created_at DESC)"
+        },
+        {
+          "name": "idx_audit_logs_entity",
+          "sql": "CREATE INDEX idx_audit_logs_entity\n    ON audit_logs(entity_type, entity_id, created_at DESC)"
+        },
+        {
+          "name": "idx_chunk_embeddings_model",
+          "sql": "CREATE INDEX idx_chunk_embeddings_model\n    ON chunk_embeddings(embedding_model)"
+        },
+        {
+          "name": "idx_chunks_content_hash",
+          "sql": "CREATE INDEX idx_chunks_content_hash\n    ON chunks(content_hash)"
+        },
+        {
+          "name": "idx_chunks_document_subheading",
+          "sql": "CREATE INDEX idx_chunks_document_subheading\n    ON chunks(document_subheading_id)"
+        },
+        {
+          "name": "idx_document_headings_document",
+          "sql": "CREATE INDEX idx_document_headings_document\n    ON document_headings(document_id)"
+        },
+        {
+          "name": "idx_document_headings_heading",
+          "sql": "CREATE INDEX idx_document_headings_heading\n    ON document_headings(heading_id)"
+        },
+        {
+          "name": "idx_document_subheadings_parent",
+          "sql": "CREATE INDEX idx_document_subheadings_parent\n    ON document_subheadings(document_heading_id)"
+        },
+        {
+          "name": "idx_document_subheadings_subheading",
+          "sql": "CREATE INDEX idx_document_subheadings_subheading\n    ON document_subheadings(subheading_id)"
+        },
+        {
+          "name": "idx_documents_file_hash",
+          "sql": "CREATE INDEX idx_documents_file_hash\n    ON documents(file_sha256)"
+        },
+        {
+          "name": "idx_documents_status",
+          "sql": "CREATE INDEX idx_documents_status\n    ON documents(status)"
+        },
+        {
+          "name": "idx_heading_embeddings_model",
+          "sql": "CREATE INDEX idx_heading_embeddings_model\n    ON heading_embeddings(embedding_model)"
+        },
+        {
+          "name": "idx_ingestion_batches_document",
+          "sql": "CREATE INDEX idx_ingestion_batches_document\n    ON ingestion_batches(document_id)"
+        },
+        {
+          "name": "idx_ingestion_batches_status",
+          "sql": "CREATE INDEX idx_ingestion_batches_status\n    ON ingestion_batches(status)"
+        },
+        {
+          "name": "idx_subheading_embeddings_model",
+          "sql": "CREATE INDEX idx_subheading_embeddings_model\n    ON subheading_embeddings(embedding_model)"
+        },
+        {
+          "name": "idx_subheadings_heading",
+          "sql": "CREATE INDEX idx_subheadings_heading\n    ON subheadings(heading_id)"
+        }
+      ],
+      "triggers": [
+        {
+          "name": "trg_audit_logs_no_delete",
+          "sql": "CREATE TRIGGER trg_audit_logs_no_delete\nBEFORE DELETE ON audit_logs\nBEGIN\n    SELECT RAISE(ABORT, 'audit_logs bersifat append-only dan tidak boleh dihapus');\nEND"
+        },
+        {
+          "name": "trg_audit_logs_no_update",
+          "sql": "CREATE TRIGGER trg_audit_logs_no_update\nBEFORE UPDATE ON audit_logs\nBEGIN\n    SELECT RAISE(ABORT, 'audit_logs bersifat append-only dan tidak boleh diubah');\nEND"
+        }
+      ],
+      "row_counts": {
+        "alias_embeddings": 2901,
+        "aliases": 2758,
+        "audit_logs": 7303,
+        "chunk_embeddings": 334,
+        "chunks": 334,
+        "document_headings": 17,
+        "document_subheadings": 285,
+        "documents": 1,
+        "heading_embeddings": 17,
+        "headings": 17,
+        "ingestion_batches": 7,
+        "subheading_embeddings": 298,
+        "subheadings": 282
+      },
+      "user_version": 2,
+      "journal_mode": "wal",
+      "integrity_check": "ok",
+      "foreign_key_check_errors": 0,
+      "table_count": 13,
+      "total_rows": 14554
+    },
+    {
+      "path": "C:\\Users\\IT\\Documents\\KanimChat\\database\\embedding_cache.sqlite3",
+      "size_bytes": 2297856,
+      "wal_size_bytes": 0,
+      "shm_size_bytes": 0,
+      "tables": [
+        {
+          "name": "vec",
+          "sql": "CREATE TABLE vec (key TEXT PRIMARY KEY, blob BLOB NOT NULL)"
+        }
+      ],
+      "indexes": [],
+      "triggers": [],
+      "row_counts": {
+        "vec": 177
+      },
+      "user_version": 0,
+      "journal_mode": "delete",
+      "integrity_check": "ok",
+      "foreign_key_check_errors": 0,
+      "table_count": 1,
+      "total_rows": 177
+    },
+    {
+      "path": "C:\\Users\\IT\\Documents\\KanimChat\\instance\\chat.db",
+      "size_bytes": 86016,
+      "wal_size_bytes": 0,
+      "shm_size_bytes": 0,
+      "tables": [
+        {
+          "name": "admins",
+          "sql": "CREATE TABLE admins (\n\tid INTEGER NOT NULL, \n\temail VARCHAR(120) NOT NULL, \n\tpassword_hash VARCHAR(255) NOT NULL, \n\tcreated_at DATETIME, \n\tPRIMARY KEY (id)\n)"
+        },
+        {
+          "name": "chat_search_history",
+          "sql": "CREATE TABLE chat_search_history (\n\tid INTEGER NOT NULL, \n\tuser_message_id INTEGER NOT NULL, \n\tconversation_id INTEGER NOT NULL, \n\tsession_id VARCHAR(36), \n\teffective_question TEXT, \n\tquery_scope VARCHAR(40), \n\tstatus VARCHAR(40) NOT NULL, \n\tfound BOOLEAN NOT NULL, \n\tcreated_at DATETIME NOT NULL, retrieved_content TEXT NULL, \n\tPRIMARY KEY (id), \n\tFOREIGN KEY(user_message_id) REFERENCES messages (id) ON DELETE CASCADE, \n\tFOREIGN KEY(conversation_id) REFERENCES conversations (id) ON DELETE CASCADE\n)"
+        },
+        {
+          "name": "chat_search_history_headings",
+          "sql": "CREATE TABLE chat_search_history_headings (\n\tid INTEGER NOT NULL, \n\tsearch_history_id INTEGER NOT NULL, \n\theading_id VARCHAR(128), \n\theading_name VARCHAR(500) NOT NULL, \n\tsubheading_names TEXT NOT NULL, \n\tselected BOOLEAN NOT NULL, \n\tretrieved BOOLEAN NOT NULL, \n\tPRIMARY KEY (id), \n\tFOREIGN KEY(search_history_id) REFERENCES chat_search_history (id) ON DELETE CASCADE\n)"
+        },
+        {
+          "name": "conversations",
+          "sql": "CREATE TABLE conversations (\n\tid INTEGER NOT NULL, \n\tsession_id VARCHAR(36) NOT NULL, \n\ttitle VARCHAR(255) NOT NULL, \n\tcreated_at DATETIME, \n\tlast_entity VARCHAR(255), \n\tlast_question TEXT, \n\tPRIMARY KEY (id)\n)"
+        },
+        {
+          "name": "messages",
+          "sql": "CREATE TABLE messages (\n\tid INTEGER NOT NULL, \n\tconversation_id INTEGER NOT NULL, \n\trole VARCHAR(10) NOT NULL, \n\tcontent TEXT NOT NULL, \n\tcreated_at DATETIME, \n\tPRIMARY KEY (id), \n\tFOREIGN KEY(conversation_id) REFERENCES conversations (id)\n)"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "ix_admins_email",
+          "sql": "CREATE UNIQUE INDEX ix_admins_email ON admins (email)"
+        },
+        {
+          "name": "ix_chat_search_history_conversation_id",
+          "sql": "CREATE INDEX ix_chat_search_history_conversation_id ON chat_search_history (conversation_id)"
+        },
+        {
+          "name": "ix_chat_search_history_created_at",
+          "sql": "CREATE INDEX ix_chat_search_history_created_at ON chat_search_history (created_at)"
+        },
+        {
+          "name": "ix_chat_search_history_found",
+          "sql": "CREATE INDEX ix_chat_search_history_found ON chat_search_history (found)"
+        },
+        {
+          "name": "ix_chat_search_history_headings_heading_id",
+          "sql": "CREATE INDEX ix_chat_search_history_headings_heading_id ON chat_search_history_headings (heading_id)"
+        },
+        {
+          "name": "ix_chat_search_history_headings_search_history_id",
+          "sql": "CREATE INDEX ix_chat_search_history_headings_search_history_id ON chat_search_history_headings (search_history_id)"
+        },
+        {
+          "name": "ix_chat_search_history_session_id",
+          "sql": "CREATE INDEX ix_chat_search_history_session_id ON chat_search_history (session_id)"
+        },
+        {
+          "name": "ix_chat_search_history_status",
+          "sql": "CREATE INDEX ix_chat_search_history_status ON chat_search_history (status)"
+        },
+        {
+          "name": "ix_chat_search_history_user_message_id",
+          "sql": "CREATE UNIQUE INDEX ix_chat_search_history_user_message_id ON chat_search_history (user_message_id)"
+        },
+        {
+          "name": "ix_conversations_session_id",
+          "sql": "CREATE INDEX ix_conversations_session_id ON conversations (session_id)"
+        },
+        {
+          "name": "ix_messages_conversation_id",
+          "sql": "CREATE INDEX ix_messages_conversation_id ON messages (conversation_id)"
+        }
+      ],
+      "triggers": [],
+      "row_counts": {
+        "admins": 1,
+        "chat_search_history": 9,
+        "chat_search_history_headings": 8,
+        "conversations": 4,
+        "messages": 15
+      },
+      "user_version": 0,
+      "journal_mode": "delete",
+      "integrity_check": "ok",
+      "foreign_key_check_errors": 0,
+      "table_count": 5,
+      "total_rows": 37
+    }
+  ],
+  "notes": [
+    "Read-only report: no database rows or passwords/API keys are included.",
+    "Review whether each discovered database is active, legacy, cache, or backup before migrating.",
+    "A SQLite database may have active -wal/-shm sidecars; close the local app before taking a final migration snapshot."
+  ]
+}

@@ -15,6 +15,7 @@ import numpy as np
 
 from config import EMBEDDING_MODEL_1, KNOWLEDGE_DB_PATH
 from database.knowladgebase.knowledge_base_db import connect
+from database.knowladgebase.postgres_compat import is_postgres_target
 from util.terminal_report import terminal_note
 
 LEGACY_MODEL_LABEL = "LEGACY_CHROMA_UNVERIFIED"
@@ -53,6 +54,7 @@ class _SQLiteCollectionBase:
         include_legacy: bool | None = None,
     ):
         self.db_path = Path(db_path or KNOWLEDGE_DB_PATH).expanduser().resolve()
+        self._uses_postgres = is_postgres_target(self.db_path, KNOWLEDGE_DB_PATH)
         self.embedding_model = str(
             embedding_model
             or os.getenv("RETRIEVAL_EMBEDDING_MODEL")
@@ -73,7 +75,7 @@ class _SQLiteCollectionBase:
         self._snapshot: Any = None
         self._legacy_warning_printed = False
 
-        if not self.db_path.is_file():
+        if not self._uses_postgres and not self.db_path.is_file():
             raise FileNotFoundError(
                 "Database Knowledge Base SQLite tidak ditemukan: "
                 f"{self.db_path}. Jalankan aplikasi setelah database tersedia."
@@ -85,7 +87,32 @@ class _SQLiteCollectionBase:
             )
 
     def _db_signature(self) -> tuple:
-        """Include the WAL sidecar so admin commits invalidate process caches."""
+        """Return a change signature for the selected KB backend."""
+        if self._uses_postgres:
+            conn = connect(self.db_path)
+            try:
+                row = conn.execute(
+                    """SELECT
+                         (SELECT COUNT(*) FROM documents) AS documents_count,
+                         (SELECT COALESCE(MAX(updated_at), '') FROM documents) AS documents_updated,
+                         (SELECT COALESCE(MAX(updated_at), '') FROM headings) AS headings_updated,
+                         (SELECT COALESCE(MAX(updated_at), '') FROM subheadings) AS subheadings_updated,
+                         (SELECT COALESCE(MAX(updated_at), '') FROM aliases) AS aliases_updated,
+                         (SELECT COALESCE(MAX(updated_at), '') FROM chunks) AS chunks_updated,
+                         (SELECT COUNT(*) FROM chunk_embeddings) AS chunk_vectors_count,
+                         (SELECT COALESCE(MAX(created_at), '') FROM chunk_embeddings) AS chunk_vectors_updated,
+                         (SELECT COUNT(*) FROM heading_embeddings) AS heading_vectors_count,
+                         (SELECT COALESCE(MAX(created_at), '') FROM heading_embeddings) AS heading_vectors_updated,
+                         (SELECT COUNT(*) FROM subheading_embeddings) AS subheading_vectors_count,
+                         (SELECT COALESCE(MAX(created_at), '') FROM subheading_embeddings) AS subheading_vectors_updated,
+                         (SELECT COUNT(*) FROM alias_embeddings) AS alias_vectors_count,
+                         (SELECT COALESCE(MAX(created_at), '') FROM alias_embeddings) AS alias_vectors_updated
+                    """
+                ).fetchone()
+                return ("postgres", *tuple(row.values()))
+            finally:
+                conn.close()
+
         signature = []
         for path in (
             self.db_path,
@@ -198,27 +225,30 @@ class SQLiteHeadingCollection(_SQLiteCollectionBase):
         try:
             self._assert_single_active_document(conn)
             active_heading_rows = conn.execute(
-                """SELECT DISTINCT h.heading_id, h.heading_text, h.embedding_input_hash
+                """SELECT h.heading_id, h.heading_text, h.embedding_input_hash
                    FROM headings h
                    JOIN document_headings dh ON dh.heading_id = h.heading_id
                    JOIN documents d ON d.document_id = dh.document_id
                    WHERE d.status = 'ACTIVE'
-                   ORDER BY dh.display_order, h.heading_text"""
+                   GROUP BY h.heading_id, h.heading_text, h.embedding_input_hash
+                   ORDER BY MIN(dh.display_order), h.heading_text"""
             ).fetchall()
 
             active_subheading_rows = conn.execute(
-                """SELECT DISTINCT s.subheading_id, s.heading_id,
+                """SELECT s.subheading_id, s.heading_id,
                                   s.subheading_text, s.embedding_input_hash
                    FROM subheadings s
                    JOIN document_subheadings ds ON ds.subheading_id = s.subheading_id
                    JOIN document_headings dh ON dh.document_heading_id = ds.document_heading_id
                    JOIN documents d ON d.document_id = dh.document_id
                    WHERE d.status = 'ACTIVE'
-                   ORDER BY dh.display_order, ds.display_order, s.subheading_text"""
+                   GROUP BY s.subheading_id, s.heading_id,
+                            s.subheading_text, s.embedding_input_hash
+                   ORDER BY MIN(dh.display_order), MIN(ds.display_order), s.subheading_text"""
             ).fetchall()
 
             active_alias_rows = conn.execute(
-                """SELECT DISTINCT a.alias_id, a.alias_scope, a.heading_id,
+                """SELECT a.alias_id, a.alias_scope, a.heading_id,
                                   a.subheading_id, a.alias_text, a.embedding_input_hash,
                                   h.heading_text
                    FROM aliases a
@@ -356,29 +386,52 @@ class SQLiteHeadingCollection(_SQLiteCollectionBase):
         expected_hashes: dict[str, str | None],
         selected_model: str | None = None,
     ) -> dict[str, dict[str, Any]]:
+        """Load only active entity vectors in small batches.
+
+        Restricting reads to active IDs avoids transferring unrelated model
+        vectors and splits large remote Supabase reads into smaller statements.
+        Hash checking and vector validation remain unchanged.
+        """
         if not expected_hashes or not selected_model:
             return {}
-        rows = conn.execute(
-            f"""SELECT {id_column} AS entity_id, embedding_model, task_type,
-                       vector, vector_dimension, input_hash
-                FROM {table}
-                WHERE task_type = ? AND embedding_model = ?""",
-            [self.task_type, selected_model],
-        ).fetchall()
+
+        entity_ids = [
+            str(entity_id)
+            for entity_id, expected_hash in expected_hashes.items()
+            if expected_hash
+        ]
+        if not entity_ids:
+            return {}
+
+        batch_size = 200
         selected: dict[str, dict[str, Any]] = {}
-        for row in rows:
-            entity_id = str(row["entity_id"])
-            expected_hash = expected_hashes.get(entity_id)
-            if not expected_hash or row["input_hash"] != expected_hash:
-                continue
-            vector = _decode_vector(row["vector"], row["vector_dimension"])
-            if vector is None:
-                continue
-            selected[entity_id] = {
-                "vector": vector,
-                "embedding_model": str(row["embedding_model"]),
-                "input_hash": str(row["input_hash"]),
-            }
+
+        for start in range(0, len(entity_ids), batch_size):
+            batch_ids = entity_ids[start:start + batch_size]
+            placeholders = ",".join("?" for _ in batch_ids)
+            rows = conn.execute(
+                f"""SELECT {id_column} AS entity_id, embedding_model, task_type,
+                           vector, vector_dimension, input_hash
+                    FROM {table}
+                    WHERE {id_column} IN ({placeholders})
+                      AND task_type = ? AND embedding_model = ?""",
+                [*batch_ids, self.task_type, selected_model],
+            ).fetchall()
+
+            for row in rows:
+                entity_id = str(row["entity_id"])
+                expected_hash = expected_hashes.get(entity_id)
+                if not expected_hash or row["input_hash"] != expected_hash:
+                    continue
+                vector = _decode_vector(row["vector"], row["vector_dimension"])
+                if vector is None:
+                    continue
+                selected[entity_id] = {
+                    "vector": vector,
+                    "embedding_model": str(row["embedding_model"]),
+                    "input_hash": str(row["input_hash"]),
+                }
+
         return selected
 
     def get(self, *, include=None, limit: int | None = None, offset: int = 0, **_kwargs) -> dict:

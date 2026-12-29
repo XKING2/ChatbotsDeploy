@@ -1,0 +1,110 @@
+import os
+from urllib.parse import quote_plus
+
+from dotenv import load_dotenv
+
+load_dotenv(override=False)
+
+
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+GEMINI_API_KEY_1 = os.getenv("GEMINI_API_KEY_1")
+GEMINI_API_KEY_2 = os.getenv("GEMINI_API_KEY_2")
+GEMINI_API_KEY_3 = os.getenv("GEMINI_API_KEY_3")
+GEMINI_API_KEY_4 = os.getenv("GEMINI_API_KEY_4")
+GEMINI_API_KEY_5 = os.getenv("GEMINI_API_KEY_5")
+
+EMBEDDING_MODEL_1 = os.getenv("EMBEDDING_MODEL_1")
+EMBEDDING_MODEL_2 = os.getenv("EMBEDDING_MODEL_2")
+
+LLM_MODEL = os.getenv("LLM_MODEL")
+
+print("=== GEMINI CONFIG CHECK ===")
+print(
+    "Environment key tersedia:",
+    bool(os.getenv("GEMINI_API_KEY"))
+)
+print(
+    "Config key tersedia:",
+    bool(GEMINI_API_KEY)
+)
+print(
+    "Environment sama dengan config:",
+    os.getenv("GEMINI_API_KEY") == GEMINI_API_KEY
+)
+print("===========================")
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+DATA_DIR = os.getenv("DATA_DIR") or os.path.join(BASE_DIR, "data")
+PDF_FOLDER = os.path.join(DATA_DIR, "pdf")
+CHROMA_DB_PATH = os.path.join(DATA_DIR, "chroma_db")
+UPLOAD_FOLDER = os.path.join(DATA_DIR, "uploads")
+KNOWLEDGE_DB_DIR = os.path.join(
+    DATA_DIR,
+    "Knowladge_base"
+)
+
+KNOWLEDGE_DB_PATH = os.path.join(
+    KNOWLEDGE_DB_DIR,
+    "knowledge_base.sqlite3"
+)
+
+os.makedirs(KNOWLEDGE_DB_DIR, exist_ok=True)
+
+os.makedirs(DATA_DIR, exist_ok=True)
+os.makedirs(PDF_FOLDER, exist_ok=True)
+os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+
+# --- Database riwayat chat ---
+# Prioritas:
+#   1) DATABASE_URL (Railway / SQLite):  sqlite:////data/chat.db
+#   2) Kalau tidak ada -> MySQL dari DB_* seperti sebelumnya (laptop)
+DB_USER = os.getenv("DB_USER", "root")
+DB_PASSWORD = os.getenv("DB_PASSWORD", "")
+DB_HOST = os.getenv("DB_HOST", "localhost")
+DB_NAME = os.getenv("DB_NAME", "kantor_imigrasi_chat")
+
+# Database aplikasi:
+# Prioritas 1: APP_DATABASE_URL (Supabase PostgreSQL)
+# Prioritas 2: DATABASE_URL (konfigurasi lama/lokal)
+# Prioritas 3: MySQL fallback
+
+APP_DATABASE_URL = (
+    os.getenv("APP_DATABASE_URL")
+    or os.getenv("DATABASE_URL")
+)
+
+if APP_DATABASE_URL:
+    if APP_DATABASE_URL.startswith("postgres://"):
+        APP_DATABASE_URL = APP_DATABASE_URL.replace(
+            "postgres://",
+            "postgresql+psycopg://",
+            1
+        )
+    elif APP_DATABASE_URL.startswith("postgresql://"):
+        APP_DATABASE_URL = APP_DATABASE_URL.replace(
+            "postgresql://",
+            "postgresql+psycopg://",
+            1
+        )
+
+    DATABASE_URL = APP_DATABASE_URL
+else:
+    DATABASE_URL = (
+        f"mysql+pymysql://"
+        f"{DB_USER}:{quote_plus(DB_PASSWORD)}@{DB_HOST}/{DB_NAME}"
+    )
+
+MAX_CHUNK_SIZE = 1200
+CHUNK_OVERLAP = 150
+
+CHUNK_COLLECTION_NAME = "knowledge_chunks"
+HEADING_COLLECTION_NAME = "knowledge_headings"
+
+TOP_K = 5
+
+KNOWLEDGE_INDEX_PATH = os.path.join(
+    DATA_DIR,
+    "knowledge_index.json"
+)

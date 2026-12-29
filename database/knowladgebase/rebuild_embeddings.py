@@ -28,6 +28,7 @@ from database.heading_builder import (
 )
 from database.heading_prompt import build_heading_description, build_heading_examples
 from .knowledge_base_db import connect, transaction, utc_now, write_audit_log
+from .postgres_compat import is_postgres_target
 
 
 TASK_TYPE = ""
@@ -444,7 +445,8 @@ def save_vector_batch(
 
 def run(args: argparse.Namespace) -> int:
     db_path = Path(args.db_path).expanduser().resolve()
-    if not db_path.is_file():
+    postgres_backend = is_postgres_target(db_path, KNOWLEDGE_DB_PATH)
+    if not postgres_backend and not db_path.is_file():
         raise FileNotFoundError(f"Database tidak ditemukan: {db_path}.")
     if args.batch_size < 1 or args.batch_size > 100:
         raise ValueError("--batch-size harus berada pada rentang 1 sampai 100.")
@@ -492,6 +494,13 @@ def run(args: argparse.Namespace) -> int:
         print("\nDRY RUN: tidak ada request Gemini dan tidak ada perubahan database.")
         print("Jalankan ulang dengan --apply setelah memeriksa jumlah target.")
         return 0
+
+    if postgres_backend:
+        raise RuntimeError(
+            "Mode --apply untuk PostgreSQL belum diaktifkan: fungsi backup saat ini "
+            "hanya membuat backup file SQLite. Jangan lanjutkan rebuild vector pada "
+            "Supabase sebelum strategi backup PostgreSQL disiapkan."
+        )
 
     backup = create_backup(db_path, Path(args.backup_path) if args.backup_path else None)
     print(f"\nBackup         : {backup}")

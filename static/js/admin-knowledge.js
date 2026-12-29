@@ -845,10 +845,29 @@
             document.body.classList.add("ak-ingest-busy");
 
             try {
+                const file = fileInput?.files?.[0];
+                if (!file) throw new Error("Pilih satu file PDF terlebih dahulu.");
+                if (!file.name.toLowerCase().endsWith(".pdf") || file.size <= 0 || file.size > 50 * 1024 * 1024) {
+                    throw new Error("PDF harus lebih dari 0 byte dan maksimal 50 MB.");
+                }
+                const signed = await window.KanimSupabaseUpload.upload(
+                    file,
+                    uploadForm.dataset.uploadUrl,
+                    { filename: file.name, file_size_bytes: file.size },
+                    percentage => {
+                        if (buttonLabel) buttonLabel.textContent = `Mengunggah PDF ke Storage ${percentage}%`;
+                    },
+                );
+                if (buttonLabel) buttonLabel.textContent = "Memverifikasi PDF dan memperbarui Knowledge Base…";
                 const response = await fetch(uploadForm.action, {
                     method: "POST",
                     credentials: "same-origin",
-                    body: new FormData(uploadForm),
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        upload_id: signed.upload_id,
+                        filename: file.name,
+                        file_size_bytes: file.size,
+                    }),
                 });
                 try { data = await response.json(); }
                 catch { throw new Error(`Server mengembalikan respons tidak valid (${response.status}).`); }
