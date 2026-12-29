@@ -37,7 +37,7 @@ class SemanticRetriever:
         self.broad_max_per_heading = max(1, int(broad_max_per_heading))
         self.per_entity_k = max(1, int(per_entity_k))
         if min_score_threshold is None:
-            raw_threshold = os.getenv("RETRIEVAL_MIN_CHUNK_SCORE", "0.70").strip()
+            raw_threshold = os.getenv("RETRIEVAL_MIN_CHUNK_SCORE", "0.60").strip()
             try:
                 min_score_threshold = float(raw_threshold)
             except ValueError as exc:
