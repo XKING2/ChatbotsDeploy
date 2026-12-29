@@ -9,7 +9,7 @@ from .semantic_retriever import SemanticRetriever
 from .domain_relevance import SemanticDomainGate
 from util.terminal_report import terminal_debug, terminal_detail, terminal_note, terminal_section, terminal_stage
 
-# Compatibility constants for older evaluation scripts. Reranking is removed.
+# Compatibility constants for existing retrieval diagnostics. Reranking is removed.
 RERANK_MODE = "none"
 LLM_RERANK_ENABLED = False
 LLM_RERANK_TOP_N = 0
@@ -43,21 +43,17 @@ class RetrievalPipeline:
     ):
         if heading_collection is None and chunk_collection is None:
             storage_backend = str(storage_backend or "sqlite").strip().lower()
-            if storage_backend == "sqlite":
-                from .sqlite_collections import (
-                    SQLiteChunkCollection,
-                    SQLiteHeadingCollection,
+            if storage_backend != "sqlite":
+                raise ValueError(
+                    "Backend retrieval yang didukung adalah 'sqlite'; "
+                    "adapter ini memakai Supabase PostgreSQL pada Vercel."
                 )
-                heading_collection = SQLiteHeadingCollection()
-                chunk_collection = SQLiteChunkCollection()
-            elif storage_backend == "chroma":
-                # Legacy diagnostic/fallback only; production defaults to SQLite.
-                from database.chroma_db import heading_collection as db_headings
-                from database.chroma_db import chunk_collection as db_chunks
-                heading_collection = db_headings
-                chunk_collection = db_chunks
-            else:
-                raise ValueError("storage_backend harus 'sqlite' atau 'chroma'.")
+            from .sqlite_collections import (
+                SQLiteChunkCollection,
+                SQLiteHeadingCollection,
+            )
+            heading_collection = SQLiteHeadingCollection()
+            chunk_collection = SQLiteChunkCollection()
         elif heading_collection is None or chunk_collection is None:
             raise ValueError(
                 "heading_collection dan chunk_collection harus diberikan berpasangan."

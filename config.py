@@ -152,7 +152,3 @@ CHUNK_OVERLAP = 150
 
 TOP_K = 5
 
-KNOWLEDGE_INDEX_PATH = os.path.join(
-    DATA_DIR,
-    "knowledge_index.json"
-)
