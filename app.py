@@ -84,14 +84,11 @@ if not any(isinstance(item, _QuietAdminReadRequestFilter) for item in _werkzeug_
     _werkzeug_logger.addFilter(_QuietAdminReadRequestFilter())
 
 
-_DEFAULT_SECRET_KEY = "ganti-dengan-secret-key-acak"
 _secret_key = os.environ.get("FLASK_SECRET_KEY", "").strip()
 if not _secret_key:
-    _secret_key = _DEFAULT_SECRET_KEY
-    app.logger.warning(
-        "FLASK_SECRET_KEY belum diatur. Atur nilai acak yang kuat melalui "
-        "environment variable sebelum aplikasi digunakan di lingkungan produksi."
-    )
+    if os.getenv("VERCEL", "").strip().lower() in {"1", "true", "yes"}:
+        raise RuntimeError("FLASK_SECRET_KEY wajib diatur di Vercel; secret default dilarang.")
+    _secret_key = "local-development-only-change-before-deploy"
 app.config["SECRET_KEY"] = _secret_key
 
 app.config.update(
@@ -103,6 +100,17 @@ app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
 )
+
+# Limit each warm serverless instance to one SQLAlchemy connection.
+# Disable psycopg prepared statements for Supabase transaction-mode pooling.
+if os.getenv("VERCEL", "").strip().lower() in {"1", "true", "yes"}:
+    app.config["SQLALCHEMY_ENGINE_OPTIONS"] = {
+        "pool_size": 1,
+        "max_overflow": 0,
+        "pool_recycle": 240,
+        "pool_pre_ping": True,
+        "connect_args": {"prepare_threshold": None, "sslmode": "require"},
+    }
 
 # Pertahankan konfigurasi folder upload lama untuk kompatibilitas modul lain.
 # Endpoint upload Knowledge Base aktif sekarang menggunakan temporary directory,
@@ -121,9 +129,12 @@ db.init_app(app)
 # Vercel production DB schemas are provisioned before deployment.
 # Set KANIMCHAT_SKIP_STARTUP_SCHEMA_SETUP=1 there to avoid DDL/introspection
 # on every cold function start. Local startup keeps the previous behavior.
+_IS_VERCEL = os.getenv("VERCEL", "").strip().lower() in {"1", "true", "yes"}
 _SKIP_STARTUP_SCHEMA_SETUP = os.getenv(
-    "KANIMCHAT_SKIP_STARTUP_SCHEMA_SETUP", ""
+    "KANIMCHAT_SKIP_STARTUP_SCHEMA_SETUP", "1" if _IS_VERCEL else ""
 ).strip().lower() in {"1", "true", "yes"}
+if _IS_VERCEL and not _SKIP_STARTUP_SCHEMA_SETUP:
+    raise RuntimeError("Startup schema setup harus dinonaktifkan di Vercel; gunakan migration terpisah.")
 
 if not _SKIP_STARTUP_SCHEMA_SETUP:
     with app.app_context():

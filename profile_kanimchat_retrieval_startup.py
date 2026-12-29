@@ -104,7 +104,8 @@ def main() -> int:
 
     source = TARGET.read_text(encoding="utf-8-sig")
     optimized = (
-        "batch_size = 200" in source
+        "RETRIEVAL_VECTOR_READ_BATCH_SIZE" in source
+        and "SELECT {id_column} AS entity_id, input_hash" in source
         and "WHERE {id_column} IN ({placeholders})" in source
     )
 

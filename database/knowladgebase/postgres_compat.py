@@ -74,16 +74,32 @@ class _Cursor:
 
 
 class PostgreSQLConnection:
-    """Connection facade with the small sqlite3-compatible surface we use."""
+    """SQLite-compatible facade using transaction-local KB schema routing."""
 
     is_postgres = True
 
     def __init__(self, raw_connection):
         self._raw = raw_connection
 
+    def _ensure_kb_transaction(self) -> None:
+        # Transaction poolers do not preserve session-level SET state.
+        # Start a transaction and set search_path only for this transaction.
+        try:
+            idle = self._raw.info.transaction_status.name == "IDLE"
+        except Exception:
+            idle = False
+        if idle:
+            self._raw.execute("BEGIN")
+            self._raw.execute("SET LOCAL search_path TO kb, public")
+
     def execute(self, sql: str, params=None):
         statement = adapt_sql(sql)
+        is_begin = bool(re.match(r"^\s*BEGIN(?:\s|$)", statement, flags=re.IGNORECASE))
+        self._ensure_kb_transaction()
         cursor = self._raw.cursor(row_factory=_hybrid_row_factory)
+        # _ensure_kb_transaction already began the transaction for this statement.
+        if is_begin:
+            return _Cursor(cursor)
         if params is None:
             cursor.execute(statement)
         else:
@@ -284,11 +300,13 @@ def connect_postgres(database_url: str) -> PostgreSQLConnection:
     elif dsn.startswith("postgres://"):
         dsn = "postgresql://" + dsn[len("postgres://"):]
 
-    raw = psycopg.connect(dsn, connect_timeout=15, autocommit=False)
-    try:
-        raw.execute("SET search_path TO kb, public")
-        raw.commit()
-    except Exception:
-        raw.close()
-        raise
+    # Supabase transaction pooler: disable prepared statements and avoid
+    # session-level SET. PostgreSQLConnection applies SET LOCAL per transaction.
+    raw = psycopg.connect(
+        dsn,
+        connect_timeout=15,
+        autocommit=False,
+        prepare_threshold=None,
+        sslmode="require",
+    )
     return PostgreSQLConnection(raw)

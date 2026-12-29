@@ -7,3 +7,15 @@ __pycache__/
 instance/
 uploads/
 .DS_Store
+# Vercel / secrets / local database files
+.env
+.env.*
+!.env.example
+.vercel/
+*.rar
+*.sqlite
+*.sqlite3
+*.sqlite3-*
+*.db
+*.dump
+*.bak

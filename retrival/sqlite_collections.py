@@ -186,30 +186,39 @@ class _SQLiteCollectionBase:
             )
 
     def _choose_embedding_model(self, conn, specs) -> str | None:
-        """Choose ONE model for a whole metadata/chunk collection snapshot.
+        # Choose one consistent model without downloading vector BLOBs twice.
+        # This stage checks entity IDs and input hashes only. The snapshot reader
+        # fetches the actual BLOB once and _decode_vector validates its contents.
+        try:
+            batch_size = int(os.getenv('RETRIEVAL_VECTOR_READ_BATCH_SIZE', '800'))
+        except (TypeError, ValueError):
+            batch_size = 800
+        batch_size = max(100, min(batch_size, 1000))
 
-        Mixing verified and unverified vectors record-by-record creates a single
-        matrix whose rows may belong to different embedding spaces. Prefer the
-        configured model for the whole collection; use legacy only when no valid
-        configured-model vectors exist anywhere in that collection snapshot.
-        """
         for model in self._model_candidates():
             for table, id_column, expected_hashes in specs:
-                if not expected_hashes:
-                    continue
-                rows = conn.execute(
-                    f"""SELECT {id_column} AS entity_id, vector, vector_dimension, input_hash
-                        FROM {table}
-                        WHERE task_type = ? AND embedding_model = ?""",
-                    [self.task_type, model],
-                ).fetchall()
-                for row in rows:
-                    entity_id = str(row["entity_id"])
-                    expected_hash = expected_hashes.get(entity_id)
-                    if not expected_hash or row["input_hash"] != expected_hash:
+                entity_ids = [
+                    str(entity_id)
+                    for entity_id, expected_hash in expected_hashes.items()
+                    if expected_hash
+                ]
+                for start in range(0, len(entity_ids), batch_size):
+                    batch_ids = entity_ids[start:start + batch_size]
+                    if not batch_ids:
                         continue
-                    if _decode_vector(row["vector"], row["vector_dimension"]) is not None:
-                        return model
+                    placeholders = ','.join('?' for _ in batch_ids)
+                    rows = conn.execute(
+                        f'''SELECT {id_column} AS entity_id, input_hash
+                            FROM {table}
+                            WHERE task_type = ? AND embedding_model = ?
+                              AND {id_column} IN ({placeholders})''',
+                        [self.task_type, model, *batch_ids],
+                    ).fetchall()
+                    for row in rows:
+                        entity_id = str(row['entity_id'])
+                        expected_hash = expected_hashes.get(entity_id)
+                        if expected_hash and row['input_hash'] == expected_hash:
+                            return model
         return None
 
 
@@ -403,7 +412,12 @@ class SQLiteHeadingCollection(_SQLiteCollectionBase):
         if not entity_ids:
             return {}
 
-        batch_size = 200
+        try:
+            batch_size = int(os.getenv('RETRIEVAL_VECTOR_READ_BATCH_SIZE', '800'))
+        except (TypeError, ValueError):
+            batch_size = 800
+        # Keep bind counts below the traditional SQLite 999-parameter limit.
+        batch_size = max(100, min(batch_size, 1000))
         selected: dict[str, dict[str, Any]] = {}
 
         for start in range(0, len(entity_ids), batch_size):

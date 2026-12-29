@@ -40,12 +40,30 @@ print(
 print("===========================")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+IS_VERCEL = os.getenv("VERCEL", "").strip().lower() in {"1", "true", "yes"}
 
-
-DATA_DIR = os.getenv("DATA_DIR") or os.path.join(BASE_DIR, "data")
+# Vercel deployment files are read-only; runtime state must live under /tmp.
+_DEFAULT_DATA_DIR = (
+    os.path.join(os.getenv("TMPDIR", "/tmp"), "kanimchat")
+    if IS_VERCEL else os.path.join(BASE_DIR, "data")
+)
+DATA_DIR = os.getenv("DATA_DIR") or _DEFAULT_DATA_DIR
+_data_dir_posix = str(DATA_DIR).replace(chr(92), "/")
+if IS_VERCEL and not _data_dir_posix.startswith("/tmp/"):
+    raise RuntimeError("DATA_DIR di Vercel harus berada di /tmp.")
 PDF_FOLDER = os.path.join(DATA_DIR, "pdf")
 CHROMA_DB_PATH = os.path.join(DATA_DIR, "chroma_db")
 UPLOAD_FOLDER = os.path.join(DATA_DIR, "uploads")
+
+# Keep embedding cache/quota files off the read-only deployment bundle.
+# Local development keeps the historical database/ defaults.
+if IS_VERCEL:
+    EMBEDDING_STATE_FILE = os.getenv(
+        "EMBEDDING_STATE_FILE", os.path.join(DATA_DIR, "embedding_state.json")
+    )
+    EMBEDDING_CACHE_FILE = os.getenv(
+        "EMBEDDING_CACHE_FILE", os.path.join(DATA_DIR, "embedding_cache.sqlite3")
+    )
 KNOWLEDGE_DB_DIR = os.path.join(
     DATA_DIR,
     "Knowladge_base"
@@ -102,15 +120,33 @@ else:
         f"{DB_USER}:{quote_plus(DB_PASSWORD)}@{DB_HOST}/{DB_NAME}"
     )
 
-# Knowledge Base storage backend. Keep SQLite as the safe default until the
-# PostgreSQL adapter has been explicitly enabled and validated.
-KB_DATABASE_BACKEND = os.getenv("KB_DATABASE_BACKEND", "sqlite").strip().lower()
+# SQLite remains the local default. Vercel must use the provisioned Supabase KB.
+_DEFAULT_KB_BACKEND = "postgres" if IS_VERCEL else "sqlite"
+KB_DATABASE_BACKEND = os.getenv(
+    "KB_DATABASE_BACKEND", _DEFAULT_KB_BACKEND
+).strip().lower()
 KB_DATABASE_URL = os.getenv("KB_DATABASE_URL") or APP_DATABASE_URL
 
 if KB_DATABASE_BACKEND not in {"sqlite", "postgres", "postgresql", "supabase"}:
-    raise ValueError(
-        "KB_DATABASE_BACKEND harus 'sqlite' atau 'postgres'."
-    )
+    raise ValueError("KB_DATABASE_BACKEND harus 'sqlite' atau 'postgres'.")
+
+if IS_VERCEL:
+    if KB_DATABASE_BACKEND not in {"postgres", "postgresql", "supabase"}:
+        raise RuntimeError("Vercel wajib menggunakan KB_DATABASE_BACKEND=postgres.")
+    required_vercel = {
+        "DATABASE_URL": DATABASE_URL,
+        "KB_DATABASE_URL": KB_DATABASE_URL,
+        "SUPABASE_URL": SUPABASE_URL,
+        "SUPABASE_SECRET_KEY": SUPABASE_SECRET_KEY,
+        "SUPABASE_PUBLISHABLE_KEY": SUPABASE_PUBLISHABLE_KEY,
+        "EMBEDDING_MODEL_1": EMBEDDING_MODEL_1,
+        "FLASK_SECRET_KEY": os.getenv("FLASK_SECRET_KEY", "").strip(),
+    }
+    missing_vercel = [name for name, value in required_vercel.items() if not str(value or "").strip()]
+    if not any(os.getenv(f"GEMINI_API_KEY{suffix}", "").strip() for suffix in ("", "_1", "_2", "_3", "_4", "_5")):
+        missing_vercel.append("GEMINI_API_KEY (atau GEMINI_API_KEY_1..5)")
+    if missing_vercel:
+        raise RuntimeError("Environment Vercel belum lengkap: " + ", ".join(missing_vercel))
 
 MAX_CHUNK_SIZE = 1200
 CHUNK_OVERLAP = 150
