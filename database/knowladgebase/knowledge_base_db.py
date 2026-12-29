@@ -8,7 +8,7 @@ menjalankan migrasi atau membuat database lokal.
 Pemakaian:
     from database.knowladgebase.knowledge_base_db import connect
     conn = connect()
-""
+"""
 
 from __future__ import annotations
 

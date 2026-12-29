@@ -6,13 +6,8 @@ psycopg[binary]>=3.2.1
 PyMySQL==1.1.1
 gunicorn>=22.0.0
 
-# Gemini, PDF ingestion, semantic retrieval
+# Gemini, basic PDF parsing, semantic retrieval
 google-genai>=1.20.0
 python-dotenv>=1.0.1
-PyMuPDF>=1.26.0
+PyMuPDF>=1.26.0,<2.0
 numpy>=2.1.0
-
-# Language handling and text matching
-langdetect
-lingua-language-detector>=2.0.2
-rapidfuzz>=3.14.5
