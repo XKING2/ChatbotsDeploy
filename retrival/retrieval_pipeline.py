@@ -76,7 +76,10 @@ class RetrievalPipeline:
         self.normalizer_fn = normalizer_fn
         self.heading_collection = heading_collection
         self.chunk_collection = chunk_collection
-        self.storage_backend = storage_backend
+        # The collection adapter keeps its historical SQLite class/API name,
+        # but the underlying database is PostgreSQL on Vercel.
+        is_vercel = os.getenv("VERCEL", "").strip().lower() in {"1", "true", "yes"}
+        self.storage_backend = "postgres" if is_vercel else storage_backend
         self.domain_gate = (
             domain_gate
             if domain_gate is not None

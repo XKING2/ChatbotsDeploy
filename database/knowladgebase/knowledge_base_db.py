@@ -1,15 +1,14 @@
-"""Fondasi database SQLite untuk Knowledge Base chatbot Imigrasi.
+"""Fondasi database Knowledge Base untuk chatbot Imigrasi.
 
-Modul ini hanya menyiapkan struktur database. Belum mengubah pipeline ingestion,
-ChromaDB, ataupun kode retrieval.
+SQLite dipakai untuk pengembangan lokal dan unit test. Pada Vercel, koneksi
+Knowledge Base default diarahkan ke Supabase PostgreSQL melalui postgres_compat.
+Schema PostgreSQL dikelola melalui migrasi terpisah; startup serverless tidak
+menjalankan migrasi atau membuat database lokal.
 
-Pemakaian awal:
-    from database.knowladgebase.knowledge_base_db import initialize_database
-    initialize_database()
-
-Lokasi database ditentukan dari config.py:
-    data/Knowladge_base/knowledge_base.sqlite3
-"""
+Pemakaian:
+    from database.knowladgebase.knowledge_base_db import connect
+    conn = connect()
+""
 
 from __future__ import annotations
 

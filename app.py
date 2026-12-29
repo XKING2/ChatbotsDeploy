@@ -6,13 +6,12 @@ Public features:
 
 Admin features:
 - Admin login/logout.
-- SQLite Knowledge Base workspace via ``admin_kb_bp``.
-- Legacy full-document upload endpoint is intentionally disabled. Knowledge Base
-  updates must use the Single Master Document partial-update endpoint exposed by
-  the admin blueprint.
+- PostgreSQL/Supabase Knowledge Base workspace via ``admin_kb_bp``.
+- Knowledge Base updates use the Single Master Document partial-update endpoint
+  exposed by the admin blueprint.
 
-The application chat database (Flask-SQLAlchemy) remains separate from the
-Knowledge Base database at ``data/Knowladge_base/knowledge_base.sqlite3``.
+The application database and Knowledge Base use Supabase PostgreSQL on Vercel.
+SQLite remains available only for local development and isolated tests.
 """
 from __future__ import annotations
 
@@ -180,9 +179,9 @@ app.register_blueprint(admin_kb_bp)
 app.register_blueprint(knowledge_gap_bp)
 app.register_blueprint(question_management_bp)
 
-# The operational query log and Knowledge Gap tables live in the same
-# knowledge_base.sqlite3 file as documents, chunks and embeddings.
-# initialize_database() creates a consistent backup before a schema migration.
+# Operational query logs and Knowledge Gap tables share the active KB backend.
+# Vercel uses Supabase PostgreSQL; local development may use SQLite.
+# PostgreSQL schema changes are provisioned separately, not during function startup.
 if not _SKIP_STARTUP_SCHEMA_SETUP:
     initialize_knowledge_database()
 

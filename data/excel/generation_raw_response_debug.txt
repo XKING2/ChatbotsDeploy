@@ -1,5 +1,0 @@
-model=gemini-2.5-flash
-finish_reason=FinishReason.STOP
-parsed=1/2
-
-{"results":[{"id":1,"claims":[{"claim":"子どもの外国パスポートにはCap/Stiker Fasilitas Keimigrasianが直接貼付または押印される","supported":true,"relevant":true,"evidence":1},{"claim":"交付される書類としてKartu/Sertifikat Affidavitもある","supported":true,"relevant":true,"evidence":1}],"id":2,"claims":[]}]}

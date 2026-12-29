@@ -52,7 +52,6 @@ _data_dir_posix = str(DATA_DIR).replace(chr(92), "/")
 if IS_VERCEL and not _data_dir_posix.startswith("/tmp/"):
     raise RuntimeError("DATA_DIR di Vercel harus berada di /tmp.")
 PDF_FOLDER = os.path.join(DATA_DIR, "pdf")
-CHROMA_DB_PATH = os.path.join(DATA_DIR, "chroma_db")
 UPLOAD_FOLDER = os.path.join(DATA_DIR, "uploads")
 
 # Keep embedding cache/quota files off the read-only deployment bundle.
@@ -150,9 +149,6 @@ if IS_VERCEL:
 
 MAX_CHUNK_SIZE = 1200
 CHUNK_OVERLAP = 150
-
-CHUNK_COLLECTION_NAME = "knowledge_chunks"
-HEADING_COLLECTION_NAME = "knowledge_headings"
 
 TOP_K = 5
 

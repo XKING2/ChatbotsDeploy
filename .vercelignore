@@ -40,6 +40,14 @@ vercel_preflight.py
 master_verification_report_*.txt
 sqlite_migration_audit.json
 
+# Offline database administration (not imported by the Flask runtime)
+database/knowladgebase/migration_v*.py
+database/knowladgebase/rebuild_embeddings*.py
+database/knowladgebase/run_ingestion.py
+database/knowladgebase/check_*.py
+database/knowladgebase/audit_*.py
+database/knowladgebase/apply_*.py
+
 # Local tooling
 venv/
 .venv/

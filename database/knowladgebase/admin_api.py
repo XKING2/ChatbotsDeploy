@@ -1,8 +1,9 @@
-"""Flask API for the SQLite V2 Knowledge Base admin workspace.
+"""Flask API for the Knowledge Base admin workspace.
 
-Read operations expose documents, the Heading/Subheading tree, chunks and audit logs.
-The only content write enabled in this first admin iteration is editing chunk text.
-Changing a chunk invalidates its existing embeddings so stale vectors are never reused.
+The active data backend is selected by knowledge_base_db: local SQLite for
+local development/tests and Supabase PostgreSQL on Vercel. Partial PDF updates
+are uploaded to Supabase Storage and applied transactionally to the master KB.
+Read operations expose documents, Heading/Subheading trees, chunks and audit logs.
 """
 from __future__ import annotations
 

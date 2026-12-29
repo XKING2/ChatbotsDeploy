@@ -1,11 +1,10 @@
-"""Layanan ingestion PDF berbasis SQLite (Schema V2).
+"""Layanan ingestion PDF ke Knowledge Base (Schema V6).
 
 Alur: PDF -> parser -> preprocessing -> section -> alias -> chunks -> embedding
--> satu transaksi SQLite untuk dokumen, relasi, konten, vector, batch, dan audit.
+-> satu transaksi untuk dokumen, relasi, konten, vector, batch, dan audit.
 
-Modul ini sengaja TERPISAH dari pipeline ChromaDB lama. Jangan alihkan endpoint
-upload aplikasi ke service ini sampai pengujian lokal dan langkah kompatibilitas
-retrieval Chroma selesai.
+Koneksi mengikuti adapter Knowledge Base: SQLite untuk lokal/unit test dan
+Supabase PostgreSQL untuk deployment Vercel.
 """
 from __future__ import annotations
 

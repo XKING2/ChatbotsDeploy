@@ -1,8 +1,8 @@
 """Single-master-document ingestion and targeted partial updates.
 
 An update PDF is treated as a patch. It never creates a row in ``documents``
-and never removes sections absent from the patch. Only the affected
-Heading/Subheading pairs are synchronized.
+and never removes sections absent from the patch. Only affected
+Heading/Subheading pairs are synchronized through the active KB backend.
 """
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ def _terminal_log(phase: str, message: str, **details: Any) -> None:
 
 
 class SingleMasterDocumentService(SQLiteKnowledgeBaseIngestionService):
-    """Apply PDF fragments to one pre-existing master document in SQLite."""
+    """Apply PDF fragments to one pre-existing master document in the KB."""
 
     def __init__(self, *args: Any, master_filename: str = DEFAULT_MASTER_FILENAME, **kwargs: Any):
         super().__init__(*args, **kwargs)
