@@ -74,16 +74,16 @@ class SemanticRetrieverScoreThresholdTests(unittest.TestCase):
             ["C1", "C3"],
         )
 
-    def test_default_chunk_threshold_is_conservative_and_global_rescue_is_disabled(self):
+    def test_default_chunk_threshold_is_060_and_global_rescue_is_disabled(self):
         with patch.dict(
             os.environ,
             {
-                "RETRIEVAL_MIN_CHUNK_SCORE": "0.70",
+                "RETRIEVAL_MIN_CHUNK_SCORE": "0.60",
                 "RETRIEVAL_ENABLE_GLOBAL_RESCUE": "0",
             },
         ):
             retriever = SemanticRetriever(None)
-        self.assertAlmostEqual(retriever.min_score_threshold, 0.70)
+        self.assertAlmostEqual(retriever.min_score_threshold, 0.60)
         self.assertFalse(retriever.enable_global_rescue)
 
     def test_global_rescue_requires_both_probe_rank_and_score_margin(self):
