@@ -516,7 +516,7 @@ class RetrievalPipeline:
         # A borderline Domain Gate is not by itself a rejection. Allow a
         # conservative evidence path only when the current query has a confirmed
         # Heading (Heading/Alias + an independent detail channel) and chunks that
-        # pass the strict 0.70 cosine floor. Otherwise preserve the old closed gate.
+        # pass the strict 0.60 cosine floor. Otherwise preserve the old closed gate.
         if plan.get("domain_status") == "UNCERTAIN":
             confirmed_entities = [
                 row for row in (plan.get("entities") or [])
