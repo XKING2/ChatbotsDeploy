@@ -19,6 +19,8 @@ from __future__ import annotations
 import logging
 import json
 import os
+import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from typing import Any
@@ -44,7 +46,6 @@ from flask_login import (
 from werkzeug.security import check_password_hash
 
 import config
-from LLM.chatbot import ImmigrationChatbot
 from database.knowladgebase.admin_api import admin_kb_bp
 from database.knowladgebase.knowledge_gap_admin_api import knowledge_gap_bp
 from database.knowladgebase.question_management_admin_api import question_management_bp
@@ -117,22 +118,30 @@ app.config["UPLOAD_FOLDER"] = UPLOAD_FOLDER
 
 db.init_app(app)
 
-with app.app_context():
-    # Ini hanya membuat tabel database aplikasi dari models.py.
-    # Bukan membuat atau mengganti Knowledge Base SQLite.
-    db.create_all()
+# Vercel production DB schemas are provisioned before deployment.
+# Set KANIMCHAT_SKIP_STARTUP_SCHEMA_SETUP=1 there to avoid DDL/introspection
+# on every cold function start. Local startup keeps the previous behavior.
+_SKIP_STARTUP_SCHEMA_SETUP = os.getenv(
+    "KANIMCHAT_SKIP_STARTUP_SCHEMA_SETUP", ""
+).strip().lower() in {"1", "true", "yes"}
 
-    # KANIM_SEARCH_HISTORY_PRIMARY_RETRIEVAL_V2 DB_COLUMN_MIGRATION
-    # Add the column to existing application databases; Knowledge Base SQLite is untouched.
-    if "chat_search_history" in db.inspect(db.engine).get_table_names():
-        _search_history_columns = {
-            item["name"] for item in db.inspect(db.engine).get_columns("chat_search_history")
-        }
-        if "retrieved_content" not in _search_history_columns:
-            with db.engine.begin() as _connection:
-                _connection.exec_driver_sql(
-                    "ALTER TABLE chat_search_history ADD COLUMN retrieved_content TEXT NULL"
-                )
+if not _SKIP_STARTUP_SCHEMA_SETUP:
+    with app.app_context():
+        # Ini hanya membuat tabel database aplikasi dari models.py.
+        # Bukan membuat atau mengganti Knowledge Base SQLite.
+        db.create_all()
+
+        # KANIM_SEARCH_HISTORY_PRIMARY_RETRIEVAL_V2 DB_COLUMN_MIGRATION
+        # Add the column to existing application databases; Knowledge Base SQLite is untouched.
+        if "chat_search_history" in db.inspect(db.engine).get_table_names():
+            _search_history_columns = {
+                item["name"] for item in db.inspect(db.engine).get_columns("chat_search_history")
+            }
+            if "retrieved_content" not in _search_history_columns:
+                with db.engine.begin() as _connection:
+                    _connection.exec_driver_sql(
+                        "ALTER TABLE chat_search_history ADD COLUMN retrieved_content TEXT NULL"
+                    )
 
 
 # ---------------------------------------------------------------------------
@@ -163,15 +172,51 @@ app.register_blueprint(question_management_bp)
 # The operational query log and Knowledge Gap tables live in the same
 # knowledge_base.sqlite3 file as documents, chunks and embeddings.
 # initialize_database() creates a consistent backup before a schema migration.
-initialize_knowledge_database()
+if not _SKIP_STARTUP_SCHEMA_SETUP:
+    initialize_knowledge_database()
 
 
 # ---------------------------------------------------------------------------
-# Chatbot initialization
+# Lazy chatbot initialization
 # ---------------------------------------------------------------------------
 
-# Retrieval and answer generation remain inside ImmigrationChatbot.
-chatbot = ImmigrationChatbot()
+# Avoid loading all retrieval vectors while Flask/Vercel imports this module.
+# The singleton is created only when /chat first calls chatbot.ask().
+# Vercel Fluid Compute can reuse a warm Python instance across invocations.
+_chatbot_instance = None
+_chatbot_init_lock = threading.Lock()
+
+
+def _get_chatbot():
+    global _chatbot_instance
+    if _chatbot_instance is not None:
+        return _chatbot_instance
+
+    with _chatbot_init_lock:
+        if _chatbot_instance is None:
+            started_at = time.perf_counter()
+            from LLM.chatbot import ImmigrationChatbot
+
+            instance = ImmigrationChatbot()
+            _chatbot_instance = instance
+            app.logger.info(
+                "Chatbot/retrieval initialized lazily in %.2f seconds.",
+                time.perf_counter() - started_at,
+            )
+
+    return _chatbot_instance
+
+
+class _LazyChatbotProxy:
+    # Keep the historical global chatbot interface without eager startup.
+    def ask(self, *args, **kwargs):
+        return _get_chatbot().ask(*args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(_get_chatbot(), name)
+
+
+chatbot = _LazyChatbotProxy()
 
 
 # ---------------------------------------------------------------------------

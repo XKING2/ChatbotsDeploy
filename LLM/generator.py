@@ -154,7 +154,7 @@ def _thinking_level_for_model(model):
     return THINKING_LEVEL
 
 
-def _make_config(model, thinking=True):
+def _make_config(model, thinking=True, response_mime_type=None):
     options = {
         "automatic_function_calling": types.AutomaticFunctionCallingConfig(disable=True),
         "max_output_tokens": MAX_OUTPUT_TOKENS,
@@ -174,6 +174,8 @@ def _make_config(model, thinking=True):
                 options["thinking_config"] = types.ThinkingConfig(thinking_budget=THINKING_BUDGET)
         except Exception as exc:
             terminal_debug("Thinking config tidak didukung SDK", f"{type(exc).__name__}: {exc}")
+    if response_mime_type:
+        options["response_mime_type"] = response_mime_type
     return types.GenerateContentConfig(**options)
 
 
@@ -257,9 +259,9 @@ def _mark(name, model, seconds):
         _cooldown[(name, model)] = time.time() + max(0.0, float(seconds))
 
 
-def _try_model(model, prompt, on_chunk=None):
+def _try_model(model, prompt, on_chunk=None, response_mime_type=None):
     """Try a key; rotate further only for key-auth errors, not shared 503/429."""
-    config = _make_config(model)
+    config = _make_config(model, response_mime_type=response_mime_type)
     thinking = True
     excluded = set()
     last_error = None
@@ -347,7 +349,10 @@ def _try_model(model, prompt, on_chunk=None):
 
                 if thinking and _is_thinking_rejected(error):
                     thinking = False
-                    config = _make_config(model, thinking=False)
+                    config = _make_config(
+                        model, thinking=False,
+                        response_mime_type=response_mime_type,
+                    )
                     terminal_note(
                         "Pengaturan pemrosesan lanjutan tidak didukung; sistem mencoba ulang dengan pengaturan standar.",
                         level="warning",
@@ -409,23 +414,29 @@ def _try_model(model, prompt, on_chunk=None):
     return None
 
 
-def generate_answer(prompt: str) -> str:
+def _generate_with_format(
+    prompt: str,
+    *,
+    response_mime_type: str | None = None,
+) -> str:
+    # Generate content through the shared model, API version and key policy.
     if not isinstance(prompt, str) or not prompt.strip():
         raise ValueError("Prompt kosong atau tidak valid")
 
-    # Validasi saat benar-benar membutuhkan LLM, bukan ketika modul di-import.
-    # Ini memungkinkan makeadmin.py mengimpor app.py tanpa harus memanggil Gemini.
     if not KEYS:
         terminal_detail("Kredensial API tersedia", 0)
         terminal_note("Tidak ada GEMINI_API_KEY yang dapat digunakan.", level="error")
         raise LLMUnavailableError(
             "GEMINI_API_KEY belum dikonfigurasi. Tambahkan GEMINI_API_KEY "
-            "(dan opsional GEMINI_API_KEY_1 sampai _5) pada Railway Variables "
-            "untuk service Flask, atau isi di file .env saat development lokal."
+            "(dan opsional GEMINI_API_KEY_1 sampai _5) pada environment."
         )
 
     for index, model in enumerate(MODEL_CHAIN):
-        answer = _try_model(model, prompt)
+        answer = _try_model(
+            model,
+            prompt,
+            response_mime_type=response_mime_type,
+        )
         if answer is not None:
             if index:
                 terminal_note(f"Jawaban berhasil dibuat menggunakan model {model}.")
@@ -436,6 +447,18 @@ def generate_answer(prompt: str) -> str:
         "Perpindahan ke model lain dinonaktifkan. Periksa error Gemini di log di atas."
     )
 
+
+def generate_answer(prompt: str) -> str:
+    # Normal chatbot response; behavior remains the same.
+    return _generate_with_format(prompt)
+
+
+def generate_json_content(prompt: str) -> str:
+    # Structured JSON response using the same shared Gemini policy.
+    return _generate_with_format(
+        prompt,
+        response_mime_type="application/json",
+    )
 
 def generate_answer_stream(
     prompt: str,

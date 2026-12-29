@@ -386,29 +386,52 @@ class SQLiteHeadingCollection(_SQLiteCollectionBase):
         expected_hashes: dict[str, str | None],
         selected_model: str | None = None,
     ) -> dict[str, dict[str, Any]]:
+        """Load only active entity vectors in small batches.
+
+        Restricting reads to active IDs avoids transferring unrelated model
+        vectors and splits large remote Supabase reads into smaller statements.
+        Hash checking and vector validation remain unchanged.
+        """
         if not expected_hashes or not selected_model:
             return {}
-        rows = conn.execute(
-            f"""SELECT {id_column} AS entity_id, embedding_model, task_type,
-                       vector, vector_dimension, input_hash
-                FROM {table}
-                WHERE task_type = ? AND embedding_model = ?""",
-            [self.task_type, selected_model],
-        ).fetchall()
+
+        entity_ids = [
+            str(entity_id)
+            for entity_id, expected_hash in expected_hashes.items()
+            if expected_hash
+        ]
+        if not entity_ids:
+            return {}
+
+        batch_size = 200
         selected: dict[str, dict[str, Any]] = {}
-        for row in rows:
-            entity_id = str(row["entity_id"])
-            expected_hash = expected_hashes.get(entity_id)
-            if not expected_hash or row["input_hash"] != expected_hash:
-                continue
-            vector = _decode_vector(row["vector"], row["vector_dimension"])
-            if vector is None:
-                continue
-            selected[entity_id] = {
-                "vector": vector,
-                "embedding_model": str(row["embedding_model"]),
-                "input_hash": str(row["input_hash"]),
-            }
+
+        for start in range(0, len(entity_ids), batch_size):
+            batch_ids = entity_ids[start:start + batch_size]
+            placeholders = ",".join("?" for _ in batch_ids)
+            rows = conn.execute(
+                f"""SELECT {id_column} AS entity_id, embedding_model, task_type,
+                           vector, vector_dimension, input_hash
+                    FROM {table}
+                    WHERE {id_column} IN ({placeholders})
+                      AND task_type = ? AND embedding_model = ?""",
+                [*batch_ids, self.task_type, selected_model],
+            ).fetchall()
+
+            for row in rows:
+                entity_id = str(row["entity_id"])
+                expected_hash = expected_hashes.get(entity_id)
+                if not expected_hash or row["input_hash"] != expected_hash:
+                    continue
+                vector = _decode_vector(row["vector"], row["vector_dimension"])
+                if vector is None:
+                    continue
+                selected[entity_id] = {
+                    "vector": vector,
+                    "embedding_model": str(row["embedding_model"]),
+                    "input_hash": str(row["input_hash"]),
+                }
+
         return selected
 
     def get(self, *, include=None, limit: int | None = None, offset: int = 0, **_kwargs) -> dict:

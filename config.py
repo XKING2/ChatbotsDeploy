@@ -13,6 +13,12 @@ GEMINI_API_KEY_3 = os.getenv("GEMINI_API_KEY_3")
 GEMINI_API_KEY_4 = os.getenv("GEMINI_API_KEY_4")
 GEMINI_API_KEY_5 = os.getenv("GEMINI_API_KEY_5")
 
+# Server-only Supabase Storage credentials. Never expose the secret key to browser code.
+SUPABASE_URL = (os.getenv("SUPABASE_URL") or "").strip().rstrip("/")
+SUPABASE_SECRET_KEY = (os.getenv("SUPABASE_SECRET_KEY") or os.getenv("SUPABASE_SERVICE_ROLE_KEY") or "").strip()
+SUPABASE_STORAGE_BUCKET = (os.getenv("SUPABASE_STORAGE_BUCKET") or "kanimchat-pdf").strip()
+SUPABASE_PUBLISHABLE_KEY = (os.getenv("SUPABASE_PUBLISHABLE_KEY") or os.getenv("SUPABASE_ANON_KEY") or "").strip()
+
 EMBEDDING_MODEL_1 = os.getenv("EMBEDDING_MODEL_1")
 EMBEDDING_MODEL_2 = os.getenv("EMBEDDING_MODEL_2")
 

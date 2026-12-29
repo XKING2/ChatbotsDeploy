@@ -49,26 +49,32 @@ class SingleMasterDocumentService(SQLiteKnowledgeBaseIngestionService):
                     "Mode satu dokumen belum siap: database harus memiliki tepat satu "
                     "dokumen ACTIVE. Jalankan konsolidasi single-master terlebih dahulu."
                 )
-            rows = conn.execute(
+            # The database is required to contain exactly one ACTIVE master.
+            # Read that row without a parameterized backslash expression: the
+            # SQLite-to-PostgreSQL placeholder adapter can mistake the quote
+            # after a backslash for an escaped quote and leave '?' unconverted.
+            row = conn.execute(
                 """SELECT * FROM documents
                    WHERE status='ACTIVE'
-                     AND lower(replace(original_filename, '\\', '/')) = ?""",
-                (self.master_filename,),
-            ).fetchall()
-            if len(rows) != 1:
-                # After consolidation, the only ACTIVE document is authoritative.
-                row = conn.execute(
-                    "SELECT * FROM documents WHERE status='ACTIVE' LIMIT 1"
-                ).fetchone()
-                if row is None:
-                    raise LookupError("Dokumen induk Knowledge Base belum tersedia.")
-                if Path(str(row["original_filename"])).name.casefold() != self.master_filename:
-                    raise LookupError(
-                        f"Nama dokumen induk tidak cocok. Diharapkan '{self.master_filename}', "
-                        f"ditemukan '{Path(str(row['original_filename'])).name}'."
-                    )
-                return dict(row)
-            return dict(rows[0])
+                   LIMIT 1"""
+            ).fetchone()
+            if row is None:
+                raise LookupError("Dokumen induk Knowledge Base belum tersedia.")
+
+            # Normalize both Windows and POSIX path separators independent
+            # of the operating system running the application.
+            actual_filename = (
+                str(row["original_filename"])
+                .replace("\\", "/")
+                .rsplit("/", 1)[-1]
+                .casefold()
+            )
+            if actual_filename != self.master_filename:
+                raise LookupError(
+                    f"Nama dokumen induk tidak cocok. Diharapkan '{self.master_filename}', "
+                    f"ditemukan '{actual_filename}'."
+                )
+            return dict(row)
         finally:
             conn.close()
 

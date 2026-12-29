@@ -165,7 +165,7 @@
                         </a>
                         <span class="admin-format-badge">PDF</span>
                     </div></div>
-                    <form id="uploadForm" data-ajax-upload="true" method="POST" action="{{ url_for('admin_kb.partial_update') }}" enctype="multipart/form-data" class="admin-upload-form">
+                    <form id="uploadForm" data-ajax-upload="true" method="POST" action="{{ url_for('admin_kb.partial_update') }}" data-upload-url="{{ url_for('admin_kb.create_partial_upload') }}" class="admin-upload-form">
                         <label for="document" class="admin-field-label">Pilih dokumen PDF</label>
                         <label for="document" class="admin-dropzone" id="dropzone"><div class="admin-upload-icon"><svg viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M5 14v5h14v-5"/></svg></div><strong id="filePrompt">Klik untuk memilih file PDF</strong><span>Format PDF · Pilih satu dokumen</span><div class="admin-selected-file" id="selectedFile" aria-live="polite">Belum ada file dipilih</div></label>
                         <input type="file" id="document" name="document" accept=".pdf,application/pdf" required>
@@ -318,6 +318,8 @@
     <div class="ingest-loading-box"><div class="ak-spinner"></div><h3 id="ingestLoadingTitle">Memperbarui dokumen induk...</h3><p id="ingestLoadingDescription">Sistem sedang membaca PDF dan menyiapkan perubahan terarah.</p><span>Mohon tunggu dan jangan tutup halaman ini.</span></div>
 </div>
 
+<script src="https://cdn.jsdelivr.net/npm/tus-js-client@4.3.1/dist/tus.min.js" defer></script>
+<script src="{{ url_for('static', filename='js/supabase-upload.js') }}" defer></script>
 <script src="{{ url_for('static', filename='js/admin-knowledge.js') }}" defer></script>
 <script src="{{ url_for('static', filename='js/question-management.js') }}" defer></script>
 <script>

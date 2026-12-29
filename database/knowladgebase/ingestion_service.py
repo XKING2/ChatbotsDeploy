@@ -280,59 +280,117 @@ class SQLiteKnowledgeBaseIngestionService:
         dict[str, list[str]], dict[str, dict[str, str]],
         dict[str, dict[str, str]],
     ]:
-        """Cari master ID lama dan alias yang sudah tersimpan; ID baru deterministik."""
+        # Resolve master IDs and aliases using batched DB reads.
         heading_ids: dict[str, str] = {}
         subheading_ids: dict[str, str] = {}
         heading_aliases: dict[str, list[str]] = {}
         subheading_aliases: dict[str, list[str]] = {}
         heading_alias_ids: dict[str, dict[str, str]] = {}
         subheading_alias_ids: dict[str, dict[str, str]] = {}
+
         conn = connect(self.db_path)
         try:
+            def fetch_in(sql_prefix: str, values: list[str], suffix: str = "") -> list[Any]:
+                rows: list[Any] = []
+                for start in range(0, len(values), 400):
+                    batch = values[start:start + 400]
+                    if not batch:
+                        continue
+                    marks = ",".join("?" for _ in batch)
+                    rows.extend(conn.execute(
+                        f"{sql_prefix} IN ({marks}) {suffix}", batch
+                    ).fetchall())
+                return rows
+
+            normalized_headings = list(dict.fromkeys(
+                _normal(item["heading"]) for item in headings
+            ))
+            heading_rows = fetch_in(
+                "SELECT heading_id, normalized_text FROM headings WHERE normalized_text",
+                normalized_headings,
+            )
+            heading_by_norm = {
+                row["normalized_text"]: row["heading_id"] for row in heading_rows
+            }
+
             for item in headings:
                 logical_hid = item["heading_id"]
-                heading_text = item["heading"]
-                normalized_heading = _normal(heading_text)
-                row = conn.execute(
-                    "SELECT heading_id FROM headings WHERE normalized_text = ?",
-                    (normalized_heading,),
-                ).fetchone()
-                db_hid = row["heading_id"] if row else _stable_id("HDG", normalized_heading)
-                heading_ids[logical_hid] = db_hid
+                normalized_heading = _normal(item["heading"])
+                heading_ids[logical_hid] = heading_by_norm.get(
+                    normalized_heading,
+                    _stable_id("HDG", normalized_heading),
+                )
 
-                aliases = conn.execute(
-                    """SELECT alias_id, alias_text FROM aliases
-                       WHERE heading_id=? AND alias_scope='HEADING'
-                       ORDER BY display_order, alias_id""",
-                    (db_hid,),
-                ).fetchall()
-                heading_aliases[logical_hid] = [r["alias_text"] for r in aliases]
+            db_heading_ids = list(dict.fromkeys(heading_ids.values()))
+            heading_alias_rows = fetch_in(
+                "SELECT alias_id, alias_text, heading_id FROM aliases "
+                "WHERE alias_scope='HEADING' AND heading_id",
+                db_heading_ids,
+                "ORDER BY display_order, alias_id",
+            )
+            heading_alias_map: dict[str, list[Any]] = {}
+            for row in heading_alias_rows:
+                heading_alias_map.setdefault(row["heading_id"], []).append(row)
+
+            subheading_pairs: list[tuple[str, str, str, str]] = []
+            for item in headings:
+                logical_hid = item["heading_id"]
+                db_hid = heading_ids[logical_hid]
+                for sub in item["subheadings"].values():
+                    logical_sid = str(sub["subheading_id"])
+                    normalized_sub = _normal(sub["subheading"])
+                    subheading_pairs.append((
+                        logical_hid, logical_sid, db_hid, normalized_sub
+                    ))
+
+            subheading_rows = fetch_in(
+                "SELECT subheading_id, heading_id, normalized_text "
+                "FROM subheadings WHERE heading_id",
+                list(dict.fromkeys(pair[2] for pair in subheading_pairs)),
+            )
+            subheading_by_key = {
+                (row["heading_id"], row["normalized_text"]): row["subheading_id"]
+                for row in subheading_rows
+            }
+
+            db_subheading_ids: list[str] = []
+            for logical_hid, logical_sid, db_hid, normalized_sub in subheading_pairs:
+                db_sid = subheading_by_key.get(
+                    (db_hid, normalized_sub),
+                    _stable_id("SUBHDG", db_hid, normalized_sub),
+                )
+                subheading_ids[f"{logical_hid}::{logical_sid}"] = db_sid
+                db_subheading_ids.append(db_sid)
+
+            sub_alias_rows = fetch_in(
+                "SELECT alias_id, alias_text, subheading_id FROM aliases "
+                "WHERE alias_scope='SUBHEADING' AND subheading_id",
+                list(dict.fromkeys(db_subheading_ids)),
+                "ORDER BY alias_text COLLATE NOCASE",
+            )
+            sub_alias_map: dict[str, list[Any]] = {}
+            for row in sub_alias_rows:
+                sub_alias_map.setdefault(row["subheading_id"], []).append(row)
+
+            for item in headings:
+                logical_hid = item["heading_id"]
+                db_hid = heading_ids[logical_hid]
+                hrows = heading_alias_map.get(db_hid, [])
+                heading_aliases[logical_hid] = [row["alias_text"] for row in hrows]
                 heading_alias_ids[logical_hid] = {
-                    _normal(r["alias_text"]): r["alias_id"] for r in aliases
+                    _normal(row["alias_text"]): row["alias_id"] for row in hrows
                 }
 
                 for sub in item["subheadings"].values():
                     logical_sid = str(sub["subheading_id"])
-                    normalized_sub = _normal(sub["subheading"])
-                    subrow = conn.execute(
-                        """SELECT subheading_id FROM subheadings
-                           WHERE heading_id=? AND normalized_text=?""",
-                        (db_hid, normalized_sub),
-                    ).fetchone()
-                    db_sid = subrow["subheading_id"] if subrow else _stable_id("SUBHDG", db_hid, normalized_sub)
-                    subheading_ids[f"{logical_hid}::{logical_sid}"] = db_sid
-
-                    sub_alias_rows = conn.execute(
-                        """SELECT alias_id, alias_text FROM aliases
-                           WHERE subheading_id=? AND alias_scope='SUBHEADING'
-                           ORDER BY alias_text COLLATE NOCASE""",
-                        (db_sid,),
-                    ).fetchall()
-                    sub_key = f"{logical_hid}::{logical_sid}"
-                    subheading_aliases[sub_key] = [r["alias_text"] for r in sub_alias_rows]
-                    subheading_alias_ids[sub_key] = {
-                        _normal(r["alias_text"]): r["alias_id"] for r in sub_alias_rows
+                    key = f"{logical_hid}::{logical_sid}"
+                    db_sid = subheading_ids[key]
+                    srows = sub_alias_map.get(db_sid, [])
+                    subheading_aliases[key] = [row["alias_text"] for row in srows]
+                    subheading_alias_ids[key] = {
+                        _normal(row["alias_text"]): row["alias_id"] for row in srows
                     }
+
             return (
                 heading_ids, subheading_ids, heading_aliases,
                 subheading_aliases, heading_alias_ids, subheading_alias_ids,
@@ -591,31 +649,58 @@ class SQLiteKnowledgeBaseIngestionService:
         *,
         embedding_model: str,
     ) -> tuple[list[dict[str, Any]], list[str]]:
-        """Tandai embedding yang hash-nya cocok agar tidak meminta vector ulang."""
+        # Load existing vectors in batches and mark validated rows for write-skip.
         conn = connect(self.db_path)
         try:
             missing: list[dict[str, Any]] = []
-            # Vector chunk.
-            for chunk in plan["chunks"]:
-                row = conn.execute(
-                    """SELECT vector, vector_dimension, input_hash FROM chunk_embeddings
-                       WHERE chunk_id=? AND embedding_model=? AND task_type=?""",
-                    (chunk["chunk_id"], embedding_model, TASK_TYPE),
-                ).fetchone()
+
+            def fetch_rows(
+                query_prefix: str,
+                ids: list[str],
+                suffix_sql: str,
+                suffix_params: tuple[Any, ...],
+            ) -> list[Any]:
+                rows: list[Any] = []
+                for start in range(0, len(ids), 400):
+                    batch = ids[start:start + 400]
+                    if not batch:
+                        continue
+                    marks = ",".join("?" for _ in batch)
+                    rows.extend(conn.execute(
+                        f"{query_prefix} IN ({marks}) {suffix_sql}",
+                        (*batch, *suffix_params),
+                    ).fetchall())
+                return rows
+
+            chunks = plan["chunks"]
+            chunk_ids = list(dict.fromkeys(item["chunk_id"] for item in chunks))
+            chunk_rows = fetch_rows(
+                "SELECT chunk_id, vector, vector_dimension, input_hash "
+                "FROM chunk_embeddings WHERE chunk_id",
+                chunk_ids,
+                "AND embedding_model=? AND task_type=?",
+                (embedding_model, TASK_TYPE),
+            ) if chunk_ids else []
+            chunk_rows_by_id = {row["chunk_id"]: row for row in chunk_rows}
+
+            for chunk in chunks:
+                row = chunk_rows_by_id.get(chunk["chunk_id"])
                 if row and row["input_hash"] == chunk["embedding_input_hash"]:
                     chunk["vector"] = _unpack_vector(row["vector"], row["vector_dimension"])
+                    chunk["_vector_reused"] = True
                 else:
+                    chunk["_vector_reused"] = False
                     missing.append({
-                        "target": "CHUNK", "entity_id": chunk["chunk_id"],
+                        "target": "CHUNK",
+                        "entity_id": chunk["chunk_id"],
                         "input_text": chunk["retrieval_text"],
                         "input_hash": chunk["embedding_input_hash"],
                     })
 
-            # Vector Heading/Subheading/Alias.
             table_spec = {
-                "HEADING": ("heading_embeddings", "heading_id"),
-                "SUBHEADING": ("subheading_embeddings", "subheading_id"),
-                "ALIAS": ("alias_embeddings", "alias_id"),
+                "HEADING": ("heading_embeddings", "heading_id", "headings"),
+                "SUBHEADING": ("subheading_embeddings", "subheading_id", "subheadings"),
+                "ALIAS": ("alias_embeddings", "alias_id", "aliases"),
             }
             seen: set[tuple[str, str]] = set()
             deduped_metadata = []
@@ -623,25 +708,55 @@ class SQLiteKnowledgeBaseIngestionService:
                 key = (item["entity_type"], item["entity_id"])
                 if key not in seen:
                     seen.add(key)
+                    item["_vector_reused"] = False
                     deduped_metadata.append(item)
             plan["metadata_inputs"] = deduped_metadata
 
-            for item in deduped_metadata:
-                table, id_column = table_spec[item["entity_type"]]
-                row = conn.execute(
-                    f"""SELECT vector, vector_dimension, input_hash FROM {table}
-                        WHERE {id_column}=? AND embedding_model=? AND task_type=?""",
-                    (item["entity_id"], embedding_model, TASK_TYPE),
-                ).fetchone()
-                if row and row["input_hash"] == item["input_hash"]:
-                    item["vector"] = _unpack_vector(row["vector"], row["vector_dimension"])
-                else:
-                    missing.append({
-                        "target": item["entity_type"],
-                        "entity_id": item["entity_id"],
-                        "input_text": item["input_text"],
-                        "input_hash": item["input_hash"],
-                    })
+            for entity_type, (vector_table, id_column, master_table) in table_spec.items():
+                selected = [
+                    item for item in deduped_metadata
+                    if item["entity_type"] == entity_type
+                ]
+                entity_ids = list(dict.fromkeys(item["entity_id"] for item in selected))
+                if not entity_ids:
+                    continue
+
+                query_prefix = (
+                    f"SELECT v.{id_column} AS entity_id, v.vector, "
+                    f"v.vector_dimension, v.input_hash, "
+                    f"m.embedding_input_hash AS master_input_hash "
+                    f"FROM {vector_table} v JOIN {master_table} m "
+                    f"ON m.{id_column}=v.{id_column} "
+                    f"WHERE v.{id_column}"
+                )
+                rows = fetch_rows(
+                    query_prefix,
+                    entity_ids,
+                    "AND v.embedding_model=? AND v.task_type=?",
+                    (embedding_model, TASK_TYPE),
+                )
+                rows_by_id = {row["entity_id"]: row for row in rows}
+
+                for item in selected:
+                    row = rows_by_id.get(item["entity_id"])
+                    if (
+                        row
+                        and row["input_hash"] == item["input_hash"]
+                        and row["master_input_hash"] == item["input_hash"]
+                    ):
+                        item["vector"] = _unpack_vector(
+                            row["vector"], row["vector_dimension"]
+                        )
+                        item["_vector_reused"] = True
+                    else:
+                        item["_vector_reused"] = False
+                        missing.append({
+                            "target": item["entity_type"],
+                            "entity_id": item["entity_id"],
+                            "input_text": item["input_text"],
+                            "input_hash": item["input_hash"],
+                        })
+
             return missing, [item["input_text"] for item in missing]
         finally:
             conn.close()
@@ -1180,19 +1295,43 @@ class SQLiteKnowledgeBaseIngestionService:
                         description=f"Memperbarui kemunculan Subheading di PDF {document_id}.",
                     )
 
-        # Sync aliases. Existing alias rows with the same normalized text are reused.
+        # Sync aliases with two batched lookups instead of two SELECTs per alias.
+        heading_alias_ids = list(dict.fromkeys(
+            item["heading_id"] for item in plan["aliases"]
+            if item["alias_scope"] == "HEADING"
+        ))
+        subheading_alias_ids = list(dict.fromkeys(
+            item["subheading_id"] for item in plan["aliases"]
+            if item["alias_scope"] == "SUBHEADING"
+        ))
+        existing_aliases: dict[tuple[str, str, str], Any] = {}
+
+        def _fetch_alias_rows(scope: str, id_column: str, ids: list[str]) -> None:
+            for start in range(0, len(ids), 400):
+                batch = ids[start:start + 400]
+                if not batch:
+                    continue
+                marks = ",".join("?" for _ in batch)
+                rows = conn.execute(
+                    f"SELECT * FROM aliases WHERE alias_scope=? "
+                    f"AND {id_column} IN ({marks})",
+                    (scope, *batch),
+                ).fetchall()
+                for row in rows:
+                    existing_aliases[(scope, row[id_column], row["normalized_text"])] = row
+
+        _fetch_alias_rows("HEADING", "heading_id", heading_alias_ids)
+        _fetch_alias_rows("SUBHEADING", "subheading_id", subheading_alias_ids)
+
         for alias in plan["aliases"]:
-            old = conn.execute(
-                """SELECT * FROM aliases WHERE alias_scope=? AND heading_id=?
-                   AND normalized_text=?""",
-                (alias["alias_scope"], alias["heading_id"], alias["normalized_text"]),
-            ).fetchone()
-            if alias["alias_scope"] == "SUBHEADING":
-                old = conn.execute(
-                    """SELECT * FROM aliases WHERE alias_scope='SUBHEADING'
-                       AND subheading_id=? AND normalized_text=?""",
-                    (alias["subheading_id"], alias["normalized_text"]),
-                ).fetchone()
+            owner_id = (
+                alias["heading_id"]
+                if alias["alias_scope"] == "HEADING"
+                else alias["subheading_id"]
+            )
+            old = existing_aliases.get((
+                alias["alias_scope"], owner_id, alias["normalized_text"]
+            ))
             if old is None:
                 conn.execute(
                     """INSERT INTO aliases (
@@ -1219,8 +1358,11 @@ class SQLiteKnowledgeBaseIngestionService:
                 # Jika ID pernah dibuat oleh repository manual, pertahankan ID tersebut.
                 alias["alias_id"] = old["alias_id"]
 
-        # Store all Heading/Subheading/Alias vectors; old vectors are invalidated by input hash.
+        # Reused vectors were checked against both master and vector hashes before
+        # entering the transaction. Do not read or write these unchanged records again.
         for item in plan["metadata_inputs"]:
+            if item.get("_vector_reused"):
+                continue
             self._save_metadata_vector(
                 conn,
                 entity_type=item["entity_type"],
@@ -1337,16 +1479,17 @@ class SQLiteKnowledgeBaseIngestionService:
                 else:
                     chunk_unchanged += 1
 
-            self._save_chunk_vector(
-                conn,
-                chunk_id=item["chunk_id"],
-                input_hash=item["embedding_input_hash"],
-                vector=item["vector"],
-                embedding_model=embedding_model,
-                actor=actor,
-                document_id=document_id,
-                batch_id=batch_id,
-            )
+            if not item.get("_vector_reused"):
+                self._save_chunk_vector(
+                    conn,
+                    chunk_id=item["chunk_id"],
+                    input_hash=item["embedding_input_hash"],
+                    vector=item["vector"],
+                    embedding_model=embedding_model,
+                    actor=actor,
+                    document_id=document_id,
+                    batch_id=batch_id,
+                )
 
         # Full re-ingestion removes stale structure across this PDF.
         # A partial update never removes a Heading/Subheading merely because

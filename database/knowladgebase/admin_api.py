@@ -12,6 +12,7 @@ import logging
 import sqlite3
 import tempfile
 import time
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,7 @@ from database.hashing import compute_hash
 from .knowledge_base_db import DB_PATH, connect, transaction, utc_now, write_audit_log
 from .knowledge_base_repository import AuditActor
 from .single_master_service import SingleMasterDocumentService
+from .supabase_storage import SupabaseStorage, SupabaseStorageError
 from .ingestion_service import _pack_vector
 from .console_report import ConsoleReporter
 
@@ -80,21 +82,74 @@ def summary():
             "heading_embeddings", "subheading_embeddings", "alias_embeddings",
             "ingestion_batches", "audit_logs",
         ):
-            counts[table] = conn.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
-        db_bytes = DB_PATH.stat().st_size if DB_PATH.exists() else 0
+            counts[table] = conn.execute(
+                f'SELECT COUNT(*) FROM "{table}"'
+            ).fetchone()[0]
+
+        is_postgres = bool(getattr(conn, "is_postgres", False))
+
+        if is_postgres:
+            metadata = conn.execute(
+                """SELECT
+                       current_database() AS database_name,
+                       current_schema() AS schema_name,
+                       COALESCE((
+                           SELECT SUM(pg_total_relation_size(c.oid))
+                           FROM pg_class c
+                           JOIN pg_namespace n ON n.oid = c.relnamespace
+                           WHERE n.nspname = current_schema()
+                             AND c.relkind IN ('r', 'm')
+                       ), 0) AS database_size_bytes"""
+            ).fetchone()
+
+            database_name = metadata["database_name"]
+            database_schema = metadata["schema_name"]
+            database_label = f"{database_name}.{database_schema}"
+            database_type = "postgresql"
+            size_scope = "schema"
+            db_bytes = int(metadata["database_size_bytes"] or 0)
+
+        else:
+            database_label = str(DB_PATH)
+            database_name = None
+            database_schema = None
+            database_type = "sqlite"
+            size_scope = "database_file"
+            db_bytes = DB_PATH.stat().st_size if DB_PATH.exists() else 0
+
+        size_value = float(db_bytes)
+        size_unit = "B"
+
+        for unit in ("KB", "MB", "GB", "TB"):
+            if size_value < 1024:
+                break
+            size_value /= 1024
+            size_unit = unit
+
+        size_label = f"{size_value:.2f} {size_unit}"
+
         recent = conn.execute(
             """SELECT audit_id, actor_name, action, entity_type, description, created_at
                FROM audit_logs ORDER BY audit_id DESC LIMIT 5"""
         ).fetchall()
+
         return jsonify({
             "success": True,
-            "database": str(DB_PATH),
+            "database": database_label,
+            "database_type": database_type,
+            "database_name": database_name,
+            "database_schema": database_schema,
             "database_size_bytes": db_bytes,
+            "database_size_label": size_label,
+            "database_size_scope": size_scope,
             "counts": counts,
             "recent_activity": [dict(row) for row in recent],
         })
+
     except Exception:
+        logger.exception("Gagal membaca ringkasan Knowledge Base.")
         return _error("Gagal membaca ringkasan Knowledge Base.", 500)
+
     finally:
         conn.close()
 
@@ -159,7 +214,14 @@ def document_tree(document_id: str):
                    JOIN subheadings s ON s.subheading_id=ds.subheading_id
                    LEFT JOIN chunks c ON c.document_subheading_id=ds.document_subheading_id
                    WHERE ds.document_heading_id=?
-                   GROUP BY ds.document_subheading_id
+                   GROUP BY
+                       ds.document_subheading_id,
+                       ds.subheading_id,
+                       ds.occurrence_no,
+                       ds.display_order,
+                       ds.page_start,
+                       ds.page_end,
+                       s.subheading_text
                    ORDER BY ds.display_order, ds.occurrence_no""",
                 (heading["document_heading_id"],),
             ).fetchall()
@@ -915,42 +977,93 @@ def audit_logs():
         conn.close()
 
 
+@admin_kb_bp.post("/partial-update/upload-url")
+@login_required
+def create_partial_upload():
+    """Issue a one-object signed token; PDF bytes never pass through Flask."""
+    payload = request.get_json(silent=True) or {}
+    filename = secure_filename(str(payload.get("filename") or ""))
+    if not filename or Path(filename).suffix.casefold() != ".pdf":
+        return _error("File update harus berformat PDF.")
+    try:
+        file_size = int(payload.get("file_size_bytes", 0))
+    except (TypeError, ValueError):
+        return _error("Ukuran file tidak valid.")
+    if file_size <= 0:
+        return _error("File PDF kosong.")
+    if file_size > 50 * 1024 * 1024:
+        return _error("Ukuran PDF update maksimal 50 MB.", 413)
+
+    upload_id = uuid.uuid4().hex
+    object_path = f"partial-updates/{upload_id}.pdf"
+    try:
+        signed = SupabaseStorage().create_signed_upload_url(object_path)
+        return jsonify({
+            "success": True,
+            "upload_id": upload_id,
+            "filename": filename,
+            "endpoint": signed["endpoint"],
+            "upload_token": signed["token"],
+            "publishable_key": signed["publishable_key"],
+            "bucket_name": signed["bucket_name"],
+            "object_path": signed["object_path"],
+        })
+    except SupabaseStorageError as error:
+        logger.exception("Gagal membuat signed upload URL untuk partial update.")
+        return _error(str(error), 503)
+
+
 @admin_kb_bp.post("/partial-update")
 @login_required
 def partial_update():
-    """Apply an uploaded PDF as a fragment update to the one master document."""
-    upload = request.files.get("document")
-    if upload is None or not upload.filename:
-        return _error("Pilih satu file PDF untuk memperbarui Knowledge Base.")
-
-    filename = secure_filename(upload.filename)
+    """Download a completed Storage upload to /tmp and apply the PDF patch."""
+    payload = request.get_json(silent=True) or {}
+    upload_id = str(payload.get("upload_id") or "").strip().lower()
+    filename = secure_filename(str(payload.get("filename") or ""))
+    try:
+        expected_size = int(payload.get("file_size_bytes", 0))
+    except (TypeError, ValueError):
+        return _error("Ukuran file tidak valid.")
+    if len(upload_id) != 32 or any(ch not in "0123456789abcdef" for ch in upload_id):
+        return _error("ID upload tidak valid.")
     if not filename or Path(filename).suffix.casefold() != ".pdf":
         return _error("File update harus berformat PDF.")
+    if expected_size <= 0 or expected_size > 50 * 1024 * 1024:
+        return _error("Ukuran PDF update harus lebih dari 0 byte dan maksimal 50 MB.", 413)
 
+    object_path = f"partial-updates/{upload_id}.pdf"
     started = time.perf_counter()
     _terminal_log(
-        "PDF UPDATE", "Upload partial update diterima.",
+        "PDF UPDATE", "Upload Storage selesai; memulai validasi dan ingestion.",
         filename=filename, actor=getattr(current_user, "email", "Admin"),
     )
     try:
-        # Upload content is temporary input only. It is not registered as a new
-        # row in the documents table and is removed after the update completes.
-        with tempfile.TemporaryDirectory(prefix="kanim-kb-partial-") as temp_dir:
-            temp_path = Path(temp_dir) / filename
-            upload.save(temp_path)
-            size = temp_path.stat().st_size
-            _terminal_log(
-                "PDF UPDATE", "File sementara siap diproses.",
-                filename=filename, size_mb=f"{size / (1024 * 1024):.2f}",
-                stored_as_temporary=True,
-            )
-            if size <= 0:
-                return _error("File PDF kosong.")
-            if size > 50 * 1024 * 1024:
-                return _error("Ukuran PDF update maksimal 50 MB.", 413)
-
-            service = SingleMasterDocumentService(db_path=DB_PATH)
-            result = service.partial_update_pdf(temp_path, actor=_actor())
+        storage = SupabaseStorage()
+        try:
+            with tempfile.TemporaryDirectory(prefix="kanim-kb-partial-") as temp_dir:
+                temp_path = Path(temp_dir) / filename
+                storage.download_to_file(object_path, temp_path)
+                size = temp_path.stat().st_size
+                if size != expected_size:
+                    return _error("Ukuran PDF di Storage tidak cocok dengan file yang dipilih.", 409)
+                if size <= 0 or size > 50 * 1024 * 1024:
+                    return _error("Ukuran PDF update tidak valid.", 413)
+                with temp_path.open("rb") as handle:
+                    if handle.read(5) != b"%PDF-":
+                        return _error("Isi file tidak memiliki signature PDF yang valid.")
+                _terminal_log(
+                    "PDF UPDATE", "PDF terverifikasi dan siap diproses di direktori sementara.",
+                    filename=filename, size_mb=f"{size / (1024 * 1024):.2f}",
+                    stored_as_temporary=True,
+                )
+                service = SingleMasterDocumentService(db_path=DB_PATH)
+                result = service.partial_update_pdf(temp_path, actor=_actor())
+        finally:
+            # Partial-update PDFs are transient inputs, not a document archive.
+            try:
+                storage.delete_object(object_path)
+            except SupabaseStorageError as cleanup_error:
+                logger.warning("Gagal membersihkan PDF partial update di Storage: %s", cleanup_error)
 
         summary = result.get("summary") or {}
         _terminal_log(
@@ -969,6 +1082,9 @@ def partial_update():
             ),
             "result": result,
         })
+    except SupabaseStorageError as error:
+        logger.exception("Supabase Storage gagal saat memproses partial update.")
+        return _error(str(error), 503)
     except (FileNotFoundError, LookupError, ValueError, RuntimeError) as error:
         _terminal_log(
             "PDF UPDATE", "Request gagal dan tidak dinyatakan berhasil.",
