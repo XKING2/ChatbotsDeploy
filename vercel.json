@@ -2,7 +2,7 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "functions": {
     "app.py": {
-      "excludeFiles": "{data/**,Backup/**,_postgres_review/**,ragas_eval/**,**/tests/**,**/test_*.py,**/*_test.py,database/knowladgebase/migration_v*.py,database/knowladgebase/rebuild_embeddings*.py,database/knowladgebase/run_ingestion.py,**/*.rar,**/*.zip,**/*.sqlite,**/*.sqlite3,**/*.sqlite3-*,**/*.db,**/*.dump,**/*.wal,**/*.shm,**/*.bak,**/*.xlsx,**/*.csv,**/*.jsonl,**/*.npy,**/*.npz,**/*.pickle,**/*.pkl,**/__pycache__/**,venv/**,.venv/**}"
+      "excludeFiles": "{data/**,Backup/**,_postgres_review/**,ragas_eval/**,**/tests/**,**/test_*.py,**/*_test.py,database/knowladgebase/migration_v*.py,database/knowladgebase/rebuild_embeddings*.py,database/knowladgebase/run_ingestion.py,database/knowladgebase/check_*.py,retrival/check_*.py,verify_*.py,makeadmin.py,start.sh,.github/**,**/*.rar,**/*.zip,**/*.sqlite,**/*.sqlite3,**/*.sqlite3-*,**/*.db,**/*.dump,**/*.wal,**/*.shm,**/*.bak,**/*.xlsx,**/*.csv,**/*.jsonl,**/*.npy,**/*.npz,**/*.pickle,**/*.pkl,**/__pycache__/**,venv/**,.venv/**}"
     }
   }
 }

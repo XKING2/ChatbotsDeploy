@@ -48,7 +48,12 @@ database/knowladgebase/check_*.py
 database/knowladgebase/audit_*.py
 database/knowladgebase/apply_*.py
 
-# Local tooling
+# Local tooling and diagnostics
+.github/
+makeadmin.py
+verify_*.py
+retrival/check_*.py
+start.sh
 venv/
 .venv/
 .vercel/
